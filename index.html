@@ -1,0 +1,1045 @@
+<!DOCTYPE html>
+<html lang="fr-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>M15 B – Blitz 2 Varennes – Tableau de bord</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<style>
+:root{
+  --font-anthropic-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-anthropic-serif: Georgia, "Times New Roman", serif;
+  --color-fg:#1f1e1b; --color-fg-muted:#6b6962; --color-bg:#ffffff; --color-panel:#faf9f6; --color-border-line:#e4e2dc;
+  --color-ok:#2f8f5b; --color-warn:#c9871a; --color-bad:#c4453c;
+  --cds-font-size-caption:12px; --cds-font-size-body:14px; --cds-font-size-heading:18px; --cds-font-size-title:28px; --cds-font-weight-medium:600;
+  --cds-gap-xs:4px; --cds-gap-sm:8px; --cds-gap-md:12px; --cds-gap-lg:20px; --cds-gap-xl:32px;
+  --cds-pad-xs:4px; --cds-pad-sm:8px; --cds-pad-md:12px; --cds-pad-lg:16px; --cds-pad-xl:24px; --cds-radius:10px;
+  --cds-chart-grid:#ecebe6; --cds-chart-axis:#c9c6bd; --cds-chart-reference:#9a978e; --cds-chart-muted:#b9b6ad; --cds-chart-status-critical:#c4453c;
+  --cds-text-secondary:#6b6962; --cds-surface-popover:#ffffff; --cds-border:1px solid #e4e2dc; --cds-shadow-popover:0 4px 16px rgba(0,0,0,.12);
+  --c1:#c8102e; --c2:#2b6cb0; --c3:#7a8b99; --c4:#d69e2e;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --color-fg:#ecebe6; --color-fg-muted:#a3a097; --color-bg:#1c1b19; --color-panel:#252421; --color-border-line:#3a3833;
+    --color-ok:#4cb37a; --color-warn:#e0a63a; --color-bad:#e06a5f;
+    --cds-chart-grid:#33312d; --cds-chart-axis:#55524b; --cds-chart-reference:#8a877e; --cds-text-secondary:#a3a097;
+    --cds-surface-popover:#2b2a26; --cds-border:1px solid #3a3833; --cds-shadow-popover:0 4px 16px rgba(0,0,0,.5);
+    --c1:#ef4b5f; --c2:#63a4e8;
+  }
+}
+html,body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-anthropic-sans);font-size:var(--cds-font-size-body);line-height:1.45}
+#dash-root{max-width:1180px;margin:0 auto;padding:24px 16px 40px}
+</style>
+<script>
+// Petit moteur qui remplace l'environnement Claude : charge les fichiers JSON,
+// calcule les statistiques et redessine la page quand un filtre change.
+window.dash = (() => {
+  const FILES = {matchs: 'data/matchs.json', buts: 'data/buts.json', penalites: 'data/penalites.json', alignements: 'data/alignements.json', gardiens: 'data/gardiens.json', classements: 'data/classements.json'};
+  const raw = {}, calcs = {}, draws = new Map(), onDataFns = [];
+  let loaded = false, failed = false, cache = {}, scheduled = false;
+  let params = {portee: 'tous', phase: 'p2', adv: '', match: ''};
+  const data = (id) => {
+    if (cache[id]) return cache[id];
+    let r;
+    if (calcs[id]) {
+      const ins = calcs[id].inputs.map((i) => data(i));
+      const bad = ins.find((x) => x.status !== 'ok');
+      r = bad ? {status: bad.status, data: null} : {status: 'ok', data: calcs[id].fn(...ins.map((x) => x.data))};
+    } else if (FILES[id]) {
+      r = failed ? {status: 'error', data: []} : loaded ? {status: 'ok', data: raw[id]} : {status: 'loading', data: []};
+    } else r = {status: 'missing', data: []};
+    if (Array.isArray(r.data) && r.data[0] && typeof r.data[0] === 'object') r.columns = Object.keys(r.data[0]);
+    return (cache[id] = r);
+  };
+  const visible = (el) => !el.closest('[hidden]');
+  const runDraw = (name) => {
+    const fn = draws.get(name); if (!fn) return;
+    document.querySelectorAll(`[data-draw="${name}"]`).forEach((el) => {
+      if (!visible(el)) return;
+      try { fn(el); } catch (e) { console.error('Dessin « ' + name + ' » :', e); }
+    });
+  };
+  const render = () => {
+    scheduled = false; cache = {};
+    onDataFns.forEach((f) => { try { f(); } catch (e) { console.error(e); } });
+    for (const name of draws.keys()) runDraw(name);
+  };
+  const schedule = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(render); } };
+  const api = {
+    colors: ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)'],
+    data, calc: (id, def) => { calcs[id] = def; },
+    loader: () => {},
+    draw: (name, fn) => {
+      if (fn === undefined) { cache = {}; runDraw(name); return; }
+      const f = typeof fn === 'function' ? fn : (el) => { if (!el.__made && fn.mount) el.__made = fn.mount(el); if (fn.update) fn.update(el, el.__made); };
+      draws.set(name, f);
+    },
+    onData: (fn) => { onDataFns.push(fn); },
+    params: () => ({...params}),
+    setParams: (o) => { for (const [k, v] of Object.entries(o)) params[k] = v == null ? '' : v; schedule(); },
+    resetParams: () => { params = {portee: 'tous', phase: 'p2', adv: '', match: ''}; schedule(); },
+    setLink: (name) => { try { history.replaceState(null, '', '#' + name); } catch (e) {} },
+    refresh: () => {}
+  };
+  document.addEventListener('DOMContentLoaded', () => {
+    render();
+    Promise.all(Object.entries(FILES).map(([id, url]) => fetch(url).then((r) => { if (!r.ok) throw new Error(url); return r.json(); }).then((j) => { raw[id] = j; })))
+      .then(() => { loaded = true; render(); })
+      .catch((e) => { console.error(e); failed = true; render(); });
+    new MutationObserver((recs) => { if (recs.some((r) => (r.oldValue === null) !== !r.target.hasAttribute('hidden'))) schedule(); }).observe(document.body, {attributes: true, attributeFilter: ['hidden'], attributeOldValue: true, subtree: true});
+    let w = window.innerWidth; window.addEventListener('resize', () => { if (window.innerWidth !== w) { w = window.innerWidth; schedule(); } });
+    window.addEventListener('beforeprint', render);
+  });
+  return api;
+})();
+</script>
+</head>
+<body>
+<div id="dash-root">
+<style>
+.bz{font-family:var(--font-anthropic-sans);color:var(--color-fg);display:flex;flex-direction:column;gap:var(--cds-gap-lg)}
+.bz-head{display:flex;flex-direction:column;gap:var(--cds-gap-xs)}
+.bz-kicker{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);text-transform:uppercase;letter-spacing:.06em;margin:0}
+.bz-title{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:0;line-height:1.15}
+.bz-lede{margin:0;color:var(--color-fg-muted)}
+.bz-bar{display:flex;flex-wrap:wrap;gap:var(--cds-gap-sm);align-items:center;justify-content:space-between}
+.bz-seg{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--color-border-line);border-radius:999px;background:var(--color-panel)}
+.bz-seg button{font:inherit;font-size:var(--cds-font-size-caption);border:0;background:transparent;color:var(--color-fg-muted);padding:6px 12px;border-radius:999px;cursor:pointer}
+.bz-seg button[aria-pressed="true"],.bz-seg button[aria-selected="true"]{background:var(--color-fg);color:var(--color-bg)}
+.bz-seg button:focus-visible,.bz-btn:focus-visible{outline:2px solid var(--color-fg);outline-offset:2px}
+.bz-tabs{border-radius:var(--cds-radius);flex-wrap:nowrap;overflow-x:auto}
+.bz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--cds-gap-md)}
+.bz-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:var(--cds-gap-md)}
+.bz-card{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);min-width:0}
+.bz-card h3{font-size:var(--cds-font-size-body);font-weight:var(--cds-font-weight-medium);margin:0 0 var(--cds-gap-sm)}
+.bz-card .sub{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin:0 0 var(--cds-gap-sm)}
+.bz-kpi .lbl{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);text-transform:uppercase;letter-spacing:.05em}
+.bz-kpi .val{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);font-variant-numeric:tabular-nums;line-height:1.2;display:block;margin:4px 0}
+.bz-kpi .ctx{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.bz-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:var(--cds-gap-sm)}
+.bz-chip{border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:8px;text-align:center;font-variant-numeric:tabular-nums}
+.bz-chip .r{display:inline-block;width:26px;height:26px;line-height:26px;border-radius:50%;font-weight:var(--cds-font-weight-medium);color:#fff;font-size:var(--cds-font-size-caption)}
+.bz-chip .s{display:block;font-size:var(--cds-font-size-heading);margin-top:4px}
+.bz-chip .d{display:block;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r-V{background:var(--color-ok)}.r-D{background:var(--color-bad)}.r-N{background:var(--color-warn)}
+.bz-up{display:flex;flex-direction:column;gap:var(--cds-gap-sm);list-style:none;margin:0;padding:0}
+.bz-up li{display:flex;gap:var(--cds-gap-md);align-items:center;border-bottom:1px solid var(--color-border-line);padding-bottom:var(--cds-gap-sm)}
+.bz-up li:last-child{border-bottom:0}
+.bz-cal{min-width:46px;text-align:center;border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:4px}
+.bz-cal .m{font-size:10px;text-transform:uppercase;color:var(--color-fg-muted);display:block}
+.bz-cal .j{font-size:var(--cds-font-size-heading);display:block;font-variant-numeric:tabular-nums}
+.bz-up .info{flex:1;min-width:0}
+.bz-up .info b{display:block}
+.bz-up .info span{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.bz-btn{font:inherit;font-size:var(--cds-font-size-caption);border:1px solid var(--color-border-line);background:var(--color-bg);color:var(--color-fg);border-radius:999px;padding:5px 10px;cursor:pointer;white-space:nowrap}
+.bz-leaders{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:var(--cds-gap-sm)}
+.bz-leader{border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:10px}
+.bz-leader .lbl{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);text-transform:uppercase;letter-spacing:.05em;display:block}
+.bz-leader .v{font-family:var(--font-anthropic-serif);font-size:var(--cds-font-size-title);display:block;font-variant-numeric:tabular-nums}
+.bz-leader .n{font-size:var(--cds-font-size-caption)}
+.bz-chart{position:relative;min-height:240px;width:100%}
+.bz-chart svg{display:block;width:100%;overflow:visible}
+.bz-chart .axis text{fill:var(--cds-text-secondary);font-size:var(--cds-font-size-caption)}
+.bz-chart .axis path,.bz-chart .axis line{stroke:var(--cds-chart-axis)}
+.bz-chart .grid line{stroke:var(--cds-chart-grid)}
+.bz-chart .grid path{display:none}
+.bz-tip{position:absolute;pointer-events:none;background:var(--cds-surface-popover);border:var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:var(--cds-radius);padding:6px 8px;font-size:var(--cds-font-size-caption);white-space:nowrap;z-index:5}
+.bz-tip .t{color:var(--cds-text-secondary)}
+.bz-legend{display:flex;gap:var(--cds-gap-md);flex-wrap:wrap;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin-top:var(--cds-gap-xs)}
+.bz-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.bz-tw{overflow-x:auto}
+.bz-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:var(--cds-font-size-body)}
+.bz-table th,.bz-table td{padding:7px 8px;border-bottom:1px solid var(--color-border-line);text-align:right;white-space:nowrap}
+.bz-table th{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-weight:var(--cds-font-weight-medium);text-transform:uppercase;letter-spacing:.04em}
+.bz-table th.l,.bz-table td.l{text-align:left}
+.bz-table th.sortable{cursor:pointer}
+.bz-table tr.me td{font-weight:var(--cds-font-weight-medium);background:color-mix(in srgb,var(--color-fg) 6%,transparent)}
+.bz-table tr.click{cursor:pointer}
+.bz-table tr.click:hover td{background:color-mix(in srgb,var(--color-fg) 4%,transparent)}
+.bz-badge{display:inline-block;font-size:10px;border:1px solid var(--color-border-line);border-radius:4px;padding:0 4px;margin-left:4px;color:var(--color-fg-muted);vertical-align:1px}
+.bz-res{display:inline-block;min-width:20px;text-align:center;border-radius:4px;color:#fff;font-size:var(--cds-font-size-caption);padding:1px 4px}
+.bz-note{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin:0}
+.bz-detail{display:flex;flex-direction:column;gap:var(--cds-gap-sm)}
+.bz-events{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:var(--cds-font-size-body)}
+.bz-events li{display:flex;gap:var(--cds-gap-sm);align-items:baseline}
+.bz-events .tm{font-variant-numeric:tabular-nums;color:var(--color-fg-muted);font-size:var(--cds-font-size-caption);min-width:64px}
+.bz-events .us{color:var(--color-fg)}.bz-events .them{color:var(--color-fg-muted)}
+.bz-report{border-width:2px}
+.bz-report-head{display:flex;justify-content:space-between;gap:var(--cds-gap-sm);align-items:flex-start}
+.bz-empty{color:var(--color-fg-muted);font-size:var(--cds-font-size-caption)}
+@media print{.bz-noprint{display:none!important}.bz section[data-tab]{break-before:page}}
+</style>
+
+<div class="bz">
+  <header class="bz-head" id="entete">
+    <p class="bz-kicker">Ligue de hockey récréative du Richelieu · Saison 2026-27</p>
+    <h1 class="bz-title">M15 B – Blitz 2 Varennes</h1>
+    <p class="bz-lede" id="resume"><span data-draw="resume">—</span></p>
+  </header>
+
+  <div class="bz-bar bz-noprint">
+    <div class="bz-seg" role="group" aria-label="Compétition" id="portee">
+      <button type="button" data-portee="tous" aria-pressed="true">Tous les matchs</button>
+      <button type="button" data-portee="p1" aria-pressed="false">Phase 1</button>
+      <button type="button" data-portee="p2" aria-pressed="false">Phase 2</button>
+      <button type="button" data-portee="tn" aria-pressed="false">Tournoi</button>
+    </div>
+  </div>
+
+  <nav class="bz-seg bz-tabs bz-noprint" role="tablist" aria-label="Sections" id="onglets">
+    <button type="button" role="tab" data-tab="apercu" aria-selected="true">Aperçu</button>
+    <button type="button" role="tab" data-tab="joueurs" aria-selected="false">Joueurs</button>
+    <button type="button" role="tab" data-tab="matchs" aria-selected="false">Matchs</button>
+    <button type="button" role="tab" data-tab="avancees" aria-selected="false">Stats avancées</button>
+    <button type="button" role="tab" data-tab="classement" aria-selected="false">Classement</button>
+  </nav>
+
+  <!-- APERÇU -->
+  <section id="apercu" data-tab="apercu" class="bz" aria-label="Aperçu">
+    <div class="bz-grid" id="tuiles">
+      <div class="bz-card bz-kpi" id="t-fiche" data-embeddable>
+        <span class="lbl">Fiche (V-D-N)</span>
+        <span class="val" data-draw="k_fiche" data-source="sommaire" data-field="fiche" data-row="0">—</span>
+        <span class="ctx"><span data-draw="k_pj" data-source="sommaire" data-field="pj" data-row="0">—</span> matchs joués</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-pct">
+        <span class="lbl">% des points</span>
+        <span class="val"><span data-draw="k_pctpts" data-source="sommaire" data-field="pct_points" data-row="0">—</span> %</span>
+        <span class="ctx"><span data-draw="k_pctv" data-source="sommaire" data-field="pct_victoires" data-row="0">—</span> % de victoires</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-bp">
+        <span class="lbl">Buts pour</span>
+        <span class="val" data-draw="k_bp" data-source="sommaire" data-field="bp" data-row="0">—</span>
+        <span class="ctx"><span data-draw="k_bppm" data-source="sommaire" data-field="bp_pm" data-row="0">—</span> par match</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-bc">
+        <span class="lbl">Buts contre</span>
+        <span class="val" data-draw="k_bc" data-source="sommaire" data-field="bc" data-row="0">—</span>
+        <span class="ctx"><span data-draw="k_bcpm" data-source="sommaire" data-field="bc_pm" data-row="0">—</span> par match</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-diff">
+        <span class="lbl">Différentiel</span>
+        <span class="val" data-draw="k_diff" data-source="sommaire" data-field="diff" data-row="0">—</span>
+        <span class="ctx"><span data-draw="k_bl" data-source="sommaire" data-field="blanchissages" data-row="0">—</span> blanchissage(s)</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-an">
+        <span class="lbl">Avantage numérique</span>
+        <span class="val"><span data-draw="k_anpct" data-source="sommaire" data-field="avn_pct" data-row="0">—</span> %</span>
+        <span class="ctx"><span data-draw="k_anb" data-source="sommaire" data-field="avn_buts" data-row="0">—</span> buts en <span data-draw="k_ano" data-source="sommaire" data-field="avn_occ" data-row="0">—</span> occasions</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-dn">
+        <span class="lbl">Désavantage numérique</span>
+        <span class="val"><span data-draw="k_dnpct" data-source="sommaire" data-field="dn_pct" data-row="0">—</span> %</span>
+        <span class="ctx"><span data-draw="k_dnr" data-source="sommaire" data-field="dn_reussis" data-row="0">—</span> sur <span data-draw="k_dno" data-source="sommaire" data-field="dn_occ" data-row="0">—</span> écoulés</span>
+      </div>
+      <div class="bz-card bz-kpi" id="t-pun">
+        <span class="lbl">Pénalités</span>
+        <span class="val"><span data-draw="k_pun" data-source="sommaire" data-field="pun_min" data-row="0">—</span> min</span>
+        <span class="ctx"><span data-draw="k_punpm" data-source="sommaire" data-field="pun_pm" data-row="0">—</span> min par match</span>
+      </div>
+    </div>
+
+    <div class="bz-grid2">
+      <div class="bz-card" id="forme" data-embeddable>
+        <h3>Forme récente</h3>
+        <p class="sub">Les 5 derniers matchs joués</p>
+        <div class="bz-form" data-draw="forme" data-source="parties"></div>
+      </div>
+      <div class="bz-card" id="prochains">
+        <h3>Prochains matchs</h3>
+        <ul class="bz-up" data-draw="prochains" data-source="matchs"></ul>
+      </div>
+    </div>
+
+    <div class="bz-card bz-report" id="rapport" hidden>
+      <div class="bz-report-head">
+        <div>
+          <p class="bz-kicker">Rapport sur l'adversaire</p>
+          <h3 data-draw="rap_nom">—</h3>
+        </div>
+        <button type="button" class="bz-btn bz-noprint" id="rapport-fermer">Fermer ✕</button>
+      </div>
+      <div class="bz-grid2">
+        <div>
+          <p class="sub">Face au Blitz 2 cette saison</p>
+          <div data-draw="rap_bilan" data-source="adv_bilan"></div>
+        </div>
+        <div>
+          <p class="sub">Au classement de la ligue</p>
+          <div data-draw="rap_classement" data-source="classements"></div>
+        </div>
+      </div>
+      <div class="bz-grid2">
+        <div>
+          <p class="sub">Leurs marqueurs contre nous</p>
+          <div data-draw="rap_eux" data-source="marqueurs_vs"></div>
+        </div>
+        <div>
+          <p class="sub">Nos marqueurs contre eux</p>
+          <div data-draw="rap_nous" data-source="marqueurs_vs"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bz-card" id="meneurs" data-embeddable>
+      <h3>Meneurs de l'équipe</h3>
+      <div class="bz-leaders" data-draw="meneurs" data-source="joueurs stats_gardiens"></div>
+    </div>
+
+    <div class="bz-card" id="graph-buts" data-embeddable>
+      <h3>Buts pour et contre par match</h3>
+      <div class="bz-chart" data-draw="graph_buts" data-source="parties"></div>
+      <div class="bz-legend"><span><i style="background:var(--color-ok)"></i>Buts pour</span><span><i style="background:var(--color-bad)"></i>Buts contre</span></div>
+    </div>
+
+    <div class="bz-card" id="graph-prod" data-embeddable>
+      <h3>Production offensive (points)</h3>
+      <div class="bz-chart" data-draw="graph_prod" data-source="joueurs"></div>
+      <div class="bz-legend"><span><i data-draw="leg_b"></i>Buts</span><span><i data-draw="leg_a"></i>Passes</span></div>
+    </div>
+  </section>
+
+  <!-- JOUEURS -->
+  <section id="joueurs" data-tab="joueurs" class="bz" aria-label="Joueurs" hidden>
+    <div class="bz-card" id="tableau-joueurs" data-embeddable>
+      <h3>Statistiques des joueurs</h3>
+      <p class="sub">Compilées à partir des feuilles de match. Cliquez sur un en-tête pour trier. <span class="bz-badge">RA</span> = réserviste affilié.</p>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="joueurs" data-row-key="joueur" id="tbl-joueurs">
+          <thead><tr>
+            <th class="l sortable" data-field="no" data-sort="no">#</th>
+            <th class="l sortable" data-field="joueur" data-sort="joueur">Joueur</th>
+            <th class="l" data-field="position">Pos.</th>
+            <th class="sortable" data-field="pj" data-sort="pj">PJ</th>
+            <th class="sortable" data-field="b" data-sort="b">B</th>
+            <th class="sortable" data-field="a" data-sort="a">A</th>
+            <th class="sortable" data-field="pts" data-sort="pts">PTS</th>
+            <th class="sortable" data-field="pts_pm" data-sort="pts_pm">PTS/M</th>
+            <th class="sortable" data-field="b_an" data-sort="b_an">BAN</th>
+            <th class="sortable" data-field="b_dn" data-sort="b_dn">BDN</th>
+            <th class="sortable" data-field="bg" data-sort="bg">BG</th>
+            <th class="sortable" data-field="pun" data-sort="pun">PUN</th>
+          </tr></thead>
+          <tbody data-draw="tbl_joueurs"></tbody>
+        </table>
+      </div>
+      <p class="bz-note">PJ matchs joués · B buts · A passes · BAN buts en avantage numérique · BDN buts en désavantage · BG buts gagnants · PUN minutes de pénalité.</p>
+    </div>
+    <div class="bz-card" id="tableau-gardiens" data-embeddable>
+      <h3>Gardiens</h3>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="stats_gardiens" data-row-key="gardien">
+          <thead><tr>
+            <th class="l" data-field="no">#</th>
+            <th class="l" data-field="gardien">Gardien</th>
+            <th data-field="pj">PJ</th>
+            <th data-field="v">V</th>
+            <th data-field="d">D</th>
+            <th data-field="n">N</th>
+            <th data-field="bc">BC</th>
+            <th data-field="moy">Moy.</th>
+            <th data-field="bl">BL</th>
+          </tr></thead>
+          <tbody data-draw="tbl_gardiens"></tbody>
+        </table>
+      </div>
+      <p class="bz-note">Moy. = buts accordés par match. BL = blanchissages. Les feuilles de match ne comptent pas les lancers : pas de % d'arrêts.</p>
+    </div>
+  </section>
+
+  <!-- MATCHS -->
+  <section id="matchs" data-tab="matchs" class="bz" aria-label="Matchs" hidden>
+    <div class="bz-card" id="liste-matchs">
+      <h3>Résultats</h3>
+      <p class="sub">Cliquez sur un match pour voir le sommaire des buts et des pénalités.</p>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="parties" data-row-key="match_id">
+          <thead><tr>
+            <th class="l" data-field="date">Date</th>
+            <th class="l" data-field="competition">Compétition</th>
+            <th class="l" data-field="adversaire">Adversaire</th>
+            <th class="l" data-field="lieu">Lieu</th>
+            <th data-field="bp">BP</th>
+            <th data-field="bc">BC</th>
+            <th class="l" data-field="resultat">Rés.</th>
+          </tr></thead>
+          <tbody data-draw="tbl_matchs"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="bz-card" id="detail-match" hidden>
+      <div class="bz-report-head">
+        <h3 data-draw="det_titre">—</h3>
+        <button type="button" class="bz-btn bz-noprint" id="detail-fermer">Fermer ✕</button>
+      </div>
+      <div class="bz-grid2">
+        <div><p class="sub">Sommaire des buts</p><ul class="bz-events" data-draw="det_buts" data-source="buts"></ul></div>
+        <div><p class="sub">Pénalités</p><ul class="bz-events" data-draw="det_pen" data-source="penalites"></ul></div>
+      </div>
+    </div>
+    <div class="bz-card" id="calendrier">
+      <h3>Calendrier à venir</h3>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="matchs" data-row-key="match_id">
+          <thead><tr>
+            <th class="l" data-field="date">Date</th>
+            <th class="l" data-field="heure">Heure</th>
+            <th class="l" data-field="adversaire">Adversaire</th>
+            <th class="l" data-field="lieu">Lieu</th>
+            <th class="l" data-field="arena">Aréna</th>
+          </tr></thead>
+          <tbody data-draw="tbl_calendrier"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATS AVANCÉES -->
+  <section id="avancees" data-tab="avancees" class="bz" aria-label="Stats avancées" hidden>
+    <div class="bz-grid2">
+      <div class="bz-card" id="graph-periodes" data-embeddable>
+        <h3>Buts par période</h3>
+        <div class="bz-chart" data-draw="graph_periodes" data-source="periodes"></div>
+        <div class="bz-legend"><span><i style="background:var(--color-ok)"></i>Buts pour</span><span><i style="background:var(--color-bad)"></i>Buts contre</span></div>
+        <div class="bz-tw" id="tableau-periodes">
+          <table class="bz-table" data-source="periodes" data-row-key="libelle">
+            <thead><tr>
+              <th class="l" data-field="libelle">Période</th>
+              <th data-field="bp">Buts marqués</th>
+              <th data-field="bc">Buts encaissés</th>
+              <th data-field="diff">Diff.</th>
+            </tr></thead>
+            <tbody data-draw="tbl_periodes"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="bz-card" id="situations" data-embeddable>
+        <h3>Buts selon la situation</h3>
+        <div class="bz-tw">
+          <table class="bz-table" data-source="situations" data-row-key="situation">
+            <thead><tr><th class="l" data-field="situation">Situation</th><th data-field="bp">Pour</th><th data-field="bc">Contre</th></tr></thead>
+            <tbody data-draw="tbl_situations"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="bz-card" id="splits" data-embeddable>
+      <h3>Fiche selon le contexte</h3>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="splits" data-row-key="contexte">
+          <thead><tr>
+            <th class="l" data-field="contexte">Contexte</th>
+            <th data-field="pj">PJ</th><th data-field="v">V</th><th data-field="d">D</th><th data-field="n">N</th>
+            <th data-field="bp">BP</th><th data-field="bc">BC</th>
+          </tr></thead>
+          <tbody data-draw="tbl_splits"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="bz-grid2">
+      <div class="bz-card" id="graph-diff" data-embeddable>
+        <h3>Différentiel cumulatif</h3>
+        <p class="sub">Buts pour moins buts contre, match après match</p>
+        <div class="bz-chart" data-draw="graph_diff" data-source="parties"></div>
+      </div>
+      <div class="bz-card" id="graph-infractions" data-embeddable>
+        <h3>Infractions les plus fréquentes (Blitz 2)</h3>
+        <div class="bz-chart" data-draw="graph_inf" data-source="infractions"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CLASSEMENT -->
+  <section id="classement" data-tab="classement" class="bz" aria-label="Classement" hidden>
+    <div class="bz-bar bz-noprint">
+      <div class="bz-seg" role="group" aria-label="Phase" id="choix-phase">
+        <button type="button" data-phase="p2" aria-pressed="true">Phase 2 – Vallée Div. 2</button>
+        <button type="button" data-phase="p1" aria-pressed="false">Phase 1 – Vallée</button>
+      </div>
+    </div>
+    <div class="bz-card" id="tableau-classement" data-embeddable>
+      <h3 data-draw="cl_titre">—</h3>
+      <div class="bz-tw">
+        <table class="bz-table" data-source="classements" data-row-key="comp,equipe">
+          <thead><tr>
+            <th data-field="rang">Rang</th>
+            <th class="l" data-field="equipe">Équipe</th>
+            <th data-field="pj">PJ</th><th data-field="v">V</th><th data-field="d">D</th><th data-field="n">N</th>
+            <th data-field="pts">PTS</th><th data-field="bp">BP</th><th data-field="bc">BC</th><th data-field="diff">Diff.</th>
+            <th data-field="pun_min">PUN</th><th data-field="avantage">AN</th><th data-field="desavantage">DN</th><th data-field="esprit_sportif">ESP</th>
+          </tr></thead>
+          <tbody data-draw="tbl_classement"></tbody>
+        </table>
+      </div>
+      <p class="bz-note">Victoire 2 pts, nulle 1 pt, plus 1 pt d'esprit sportif (ESP) par match. AN = buts / occasions en avantage numérique; DN = désavantages écoulés / occasions.</p>
+    </div>
+  </section>
+
+  <p class="bz-note" id="pied">Données compilées des feuilles de match publiées sur Spordle (LHRR et Tournoi national M15 de Montréal-Est), en date du 19 décembre 2026. Les noms sont abrégés (prénom + initiale).</p>
+</div>
+
+<script>
+// ---------- outils partagés ----------
+window.BZ = (() => {
+  const fr = d3.formatLocale({decimal: ',', thousands: '\u202f', grouping: [3], currency: ['', ' $']});
+  const f1 = fr.format('.1f'), f2 = fr.format('.2f'), fs = fr.format('+d');
+  const mois = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
+  const jours = ['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'];
+  const parse = (s) => { const [y,m,d] = s.split('-').map(Number); return new Date(Date.UTC(y, m-1, d)); };
+  const dLong = (s) => { const d = parse(s); return `${jours[d.getUTCDay()]} ${d.getUTCDate()} ${mois[d.getUTCMonth()]}`; };
+  const dShort = (s) => { const d = parse(s); return `${d.getUTCDate()} ${mois[d.getUTCMonth()]}`; };
+  const heure = (h) => h ? h.replace(':', ' h ') : '';
+  const resColor = {V: 'var(--color-ok)', D: 'var(--color-bad)', N: 'var(--color-warn)'};
+  const resLabel = {V: 'Victoire', D: 'Défaite', N: 'Nulle'};
+  const el = (tag, attrs = {}, text) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+  const enc = (v) => String(v).replace(/%/g, '%25').replace(/&/g, '%26').replace(/=/g, '%3D');
+  const notOk = (el, ...ids) => {
+    for (const id of ids) { const s = dash.data(id); if (s.status !== 'ok') { el.replaceChildren(document.createTextNode(s.status === 'error' ? 'Impossible de charger ces données.' : '—')); return true; } }
+    return false;
+  };
+  const tip = (host) => { let t = host.querySelector('.bz-tip'); if (!t) { t = el('div', {class: 'bz-tip', hidden: ''}); host.appendChild(t); } return t; };
+  const showTip = (host, t, ev, lines) => {
+    t.replaceChildren(...lines.map((l, i) => el('div', i ? {} : {class: 't'}, l)));
+    t.hidden = false;
+    const r = host.getBoundingClientRect();
+    let x = ev.clientX - r.left + 12, y = ev.clientY - r.top + 12;
+    const w = t.offsetWidth; if (x + w > host.clientWidth) x = Math.max(0, ev.clientX - r.left - w - 12);
+    t.style.left = x + 'px'; t.style.top = y + 'px';
+  };
+  const scope = () => dash.params().portee || 'tous';
+  return {fr, f1, f2, fs, dLong, dShort, heure, resColor, resLabel, el, enc, notOk, tip, showTip, scope, parse};
+})();
+</script>
+
+<script>
+// ---------- calculs ----------
+dash.calc('parties', {
+  title: 'Matchs joués (filtre)', description: 'Matchs joués, selon la compétition choisie en haut de page.',
+  inputs: ['matchs'],
+  fn: (matchs) => {
+    const p = dash.params().portee || 'tous';
+    let cum = 0;
+    return matchs.filter((m) => m.joue === true && (p === 'tous' || m.comp === p))
+      .sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure))
+      .map((m) => { cum += m.bp - m.bc; return {match_id: m.match_id, date: m.date, heure: m.heure, comp: m.comp, competition: m.competition, adversaire: m.adversaire, lieu: m.lieu, bp: m.bp, bc: m.bc, resultat: m.resultat, gardien: m.gardien, diff_cumul: cum}; });
+  }
+});
+
+dash.calc('sommaire', {
+  title: "Sommaire de l'équipe (filtre)", description: 'Fiche, buts, unités spéciales et pénalités des matchs joués selon le filtre.',
+  inputs: ['matchs'],
+  fn: (matchs) => {
+    const p = dash.params().portee || 'tous';
+    const g = matchs.filter((m) => m.joue === true && (p === 'tous' || m.comp === p));
+    const n = g.length, sum = (k) => g.reduce((s, m) => s + (Number(m[k]) || 0), 0);
+    const v = g.filter((m) => m.resultat === 'V').length, d = g.filter((m) => m.resultat === 'D').length, nul = g.filter((m) => m.resultat === 'N').length;
+    const bp = sum('bp'), bc = sum('bc'), ab = sum('avn_buts'), ao = sum('avn_occ'), dr = sum('dn_reussis'), dq = sum('dn_occ'), pun = sum('pun_min');
+    const r1 = (x) => Math.round(x * 10) / 10, r2 = (x) => Math.round(x * 100) / 100;
+    return [{pj: n, v, d, n: nul, fiche: `${v}-${d}-${nul}`,
+      pct_victoires: n ? r1(100 * v / n) : null, pct_points: n ? r1(100 * (2 * v + nul) / (2 * n)) : null,
+      bp, bc, diff: bp - bc, bp_pm: n ? r2(bp / n) : null, bc_pm: n ? r2(bc / n) : null,
+      avn_buts: ab, avn_occ: ao, avn_pct: ao ? r1(100 * ab / ao) : null,
+      dn_reussis: dr, dn_occ: dq, dn_pct: dq ? r1(100 * dr / dq) : null,
+      pun_min: pun, pun_pm: n ? r2(pun / n) : null, blanchissages: g.filter((m) => m.blanchissage === true).length}];
+  }
+});
+
+dash.calc('joueurs', {
+  title: 'Statistiques des joueurs (filtre)', description: 'Matchs, buts, passes et pénalités par joueur, à partir des alignements et des feuilles de match.',
+  inputs: ['alignements', 'buts', 'penalites'],
+  fn: (alignements, buts, penalites) => {
+    const p = dash.params().portee || 'tous', ok = (r) => p === 'tous' || r.comp === p;
+    const M = new Map();
+    for (const l of alignements) {
+      if (!ok(l) || l.position === 'G') continue;
+      let r = M.get(l.joueur);
+      if (!r) { r = {joueur: l.joueur, no: l.no, position: l.position, affilie: l.affilie === true, pj: 0, b: 0, a: 0, pts: 0, pts_pm: 0, b_an: 0, b_dn: 0, bg: 0, pun: 0}; M.set(l.joueur, r); }
+      r.pj += 1;
+    }
+    for (const b of buts) {
+      if (!ok(b) || b.equipe !== 'Blitz') continue;
+      const s = M.get(b.marqueur);
+      if (s) { s.b += 1; if (b.avantage) s.b_an += 1; if (b.desavantage) s.b_dn += 1; if (b.but_gagnant) s.bg += 1; }
+      for (const k of ['passe1', 'passe2']) { const a = b[k] && M.get(b[k]); if (a) a.a += 1; }
+    }
+    for (const x of penalites) { if (!ok(x) || x.equipe !== 'Blitz') continue; const s = M.get(x.joueur); if (s) s.pun += Number(x.minutes) || 0; }
+    return [...M.values()].map((r) => ({...r, pts: r.b + r.a, pts_pm: r.pj ? Math.round((r.b + r.a) / r.pj * 100) / 100 : 0}))
+      .sort((x, y) => y.pts - x.pts || y.b - x.b || x.pj - y.pj || x.joueur.localeCompare(y.joueur));
+  }
+});
+
+dash.calc('stats_gardiens', {
+  title: 'Statistiques des gardiens (filtre)', description: 'Fiche, buts accordés et blanchissages par gardien.',
+  inputs: ['gardiens'],
+  fn: (gardiens) => {
+    const p = dash.params().portee || 'tous';
+    const M = new Map();
+    for (const g of gardiens) {
+      if (!(p === 'tous' || g.comp === p)) continue;
+      let r = M.get(g.gardien);
+      if (!r) { r = {gardien: g.gardien, no: g.no, pj: 0, v: 0, d: 0, n: 0, bc: 0, moy: 0, bl: 0}; M.set(g.gardien, r); }
+      r.pj += 1; r.bc += Number(g.buts_contre) || 0;
+      if (g.resultat === 'V') r.v += 1; else if (g.resultat === 'D') r.d += 1; else if (g.resultat === 'N') r.n += 1;
+      if (g.blanchissage === true) r.bl += 1;
+    }
+    return [...M.values()].map((r) => ({...r, moy: r.pj ? Math.round(r.bc / r.pj * 100) / 100 : 0}));
+  }
+});
+
+dash.calc('periodes', {
+  title: 'Buts par période (filtre)', description: 'Buts marqués et encaissés dans chaque période, avec le total.',
+  inputs: ['buts'],
+  fn: (buts) => {
+    const p = dash.params().portee || 'tous';
+    const rows = [1, 2, 3].map((n) => ({periode: n, libelle: n + (n === 1 ? 're' : 'e') + ' période', bp: 0, bc: 0}));
+    for (const b of buts) { if (!(p === 'tous' || b.comp === p)) continue; const r = rows[Number(b.periode) - 1]; if (r) r[b.equipe === 'Blitz' ? 'bp' : 'bc'] += 1; }
+    const tot = {periode: 'T', libelle: 'Total', bp: d3.sum(rows, (r) => r.bp), bc: d3.sum(rows, (r) => r.bc)};
+    return [...rows, tot].map((r) => ({...r, diff: r.bp - r.bc}));
+  }
+});
+
+dash.calc('situations', {
+  title: 'Buts selon la situation (filtre)', description: "Buts pour et contre à forces égales, en avantage, en désavantage et dans un filet désert.",
+  inputs: ['buts'],
+  fn: (buts) => {
+    const p = dash.params().portee || 'tous';
+    const rows = {eg: {situation: 'Forces égales', bp: 0, bc: 0}, an: {situation: 'Avantage numérique', bp: 0, bc: 0}, dn: {situation: 'Désavantage numérique', bp: 0, bc: 0}, fd: {situation: 'Filet désert', bp: 0, bc: 0}};
+    for (const b of buts) {
+      if (!(p === 'tous' || b.comp === p)) continue;
+      const nous = b.equipe === 'Blitz';
+      // un but de l'adversaire en avantage = un but contre le Blitz en désavantage
+      const k = b.avantage ? (nous ? 'an' : 'dn') : b.desavantage ? (nous ? 'dn' : 'an') : 'eg';
+      rows[k][nous ? 'bp' : 'bc'] += 1;
+      if (b.filet_desert) rows.fd[nous ? 'bp' : 'bc'] += 1;
+    }
+    return Object.values(rows);
+  }
+});
+
+dash.calc('splits', {
+  title: 'Fiche selon le contexte (filtre)', description: 'Fiche à domicile, à l\'étranger, selon qui marque le premier but et selon le pointage après 2 périodes.',
+  inputs: ['parties', 'buts'],
+  fn: (parties, buts) => {
+    const byGame = d3.group(buts, (b) => b.match_id);
+    const mk = (contexte) => ({contexte, pj: 0, v: 0, d: 0, n: 0, bp: 0, bc: 0});
+    const rows = [mk('Domicile'), mk('Visiteur'), mk('Blitz marque le premier but'), mk("L'adversaire marque le premier but"), mk('En avance après 2 périodes'), mk('Égalité après 2 périodes'), mk('En retard après 2 périodes')];
+    const add = (r, m) => { r.pj += 1; r.bp += m.bp; r.bc += m.bc; if (m.resultat === 'V') r.v += 1; else if (m.resultat === 'D') r.d += 1; else r.n += 1; };
+    for (const m of parties) {
+      add(m.lieu === 'Domicile' ? rows[0] : rows[1], m);
+      const g = (byGame.get(m.match_id) || []).slice().sort((a, b) => a.periode - b.periode || a.temps.localeCompare(b.temps));
+      if (g.length) add(g[0].equipe === 'Blitz' ? rows[2] : rows[3], m);
+      const us = g.filter((b) => b.periode <= 2 && b.equipe === 'Blitz').length, them = g.filter((b) => b.periode <= 2 && b.equipe !== 'Blitz').length;
+      add(us > them ? rows[4] : us === them ? rows[5] : rows[6], m);
+    }
+    return rows;
+  }
+});
+
+dash.calc('infractions', {
+  title: 'Infractions du Blitz 2 (filtre)', description: 'Nombre de pénalités et minutes par type d\'infraction.',
+  inputs: ['penalites'],
+  fn: (penalites) => {
+    const p = dash.params().portee || 'tous';
+    const M = new Map();
+    for (const x of penalites) {
+      if (!(p === 'tous' || x.comp === p) || x.equipe !== 'Blitz') continue;
+      const r = M.get(x.infraction) || {infraction: x.infraction, nombre: 0, minutes: 0};
+      r.nombre += 1; r.minutes += Number(x.minutes) || 0; M.set(x.infraction, r);
+    }
+    return [...M.values()].sort((a, b) => b.nombre - a.nombre || a.infraction.localeCompare(b.infraction));
+  }
+});
+
+dash.calc('adv_bilan', {
+  title: 'Bilan contre chaque adversaire', description: 'Fiche de la saison (tous les matchs) contre chaque adversaire.',
+  inputs: ['matchs'],
+  fn: (matchs) => {
+    const M = new Map();
+    for (const m of matchs) {
+      const r = M.get(m.adversaire) || {adversaire: m.adversaire, pj: 0, v: 0, d: 0, n: 0, bp: 0, bc: 0, fiche: '0-0-0'};
+      if (m.joue === true) { r.pj += 1; r.bp += m.bp; r.bc += m.bc; if (m.resultat === 'V') r.v += 1; else if (m.resultat === 'D') r.d += 1; else r.n += 1; }
+      r.fiche = `${r.v}-${r.d}-${r.n}`; M.set(m.adversaire, r);
+    }
+    return [...M.values()];
+  }
+});
+
+dash.calc('marqueurs_vs', {
+  title: 'Marqueurs par adversaire', description: 'Buts et passes de chaque joueur dans les matchs contre chaque adversaire (les deux équipes).',
+  inputs: ['buts'],
+  fn: (buts) => {
+    const M = new Map();
+    const get = (adv, eq, j, no) => { const k = adv + '|' + eq + '|' + j; let r = M.get(k); if (!r) { r = {cle: k, adversaire: adv, equipe: eq, joueur: j, no, b: 0, a: 0, pts: 0}; M.set(k, r); } return r; };
+    for (const b of buts) {
+      if (b.marqueur) get(b.adversaire, b.equipe, b.marqueur, b.no).b += 1;
+      if (b.passe1) get(b.adversaire, b.equipe, b.passe1, b.no1).a += 1;
+      if (b.passe2) get(b.adversaire, b.equipe, b.passe2, b.no2).a += 1;
+    }
+    return [...M.values()].map((r) => ({...r, pts: r.b + r.a})).sort((x, y) => y.pts - x.pts || y.b - x.b);
+  }
+});
+</script>
+
+<script>
+// ---------- interactions ----------
+(() => {
+  const showTab = (name, push = true) => {
+    document.querySelectorAll('.bz section[data-tab]').forEach((s) => { s.hidden = s.dataset.tab !== name; });
+    document.querySelectorAll('#onglets [data-tab]').forEach((b) => { b.setAttribute('aria-selected', String(b.dataset.tab === name)); });
+    if (push) dash.setLink(name);
+  };
+  document.querySelectorAll('#onglets [data-tab]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  const h = (location.hash || '').slice(1);
+  if (['apercu', 'joueurs', 'matchs', 'avancees', 'classement'].includes(h)) showTab(h, false);
+
+  document.querySelectorAll('#portee [data-portee]').forEach((b) => b.addEventListener('click', () => dash.setParams({portee: b.dataset.portee, match: null})));
+  document.querySelectorAll('#choix-phase [data-phase]').forEach((b) => b.addEventListener('click', () => dash.setParams({phase: b.dataset.phase})));
+  document.querySelectorAll('#rapport-fermer').forEach((b) => b.addEventListener('click', () => dash.setParams({adv: null})));
+  document.querySelectorAll('#detail-fermer').forEach((b) => b.addEventListener('click', () => dash.setParams({match: null})));
+  document.querySelectorAll('#tbl-joueurs th[data-sort]').forEach((th) => th.addEventListener('click', () => {
+    const k = th.dataset.sort, cur = window.BZ_SORT || {k: 'pts', dir: -1};
+    window.BZ_SORT = {k, dir: cur.k === k ? -cur.dir : (k === 'joueur' || k === 'no' ? 1 : -1)};
+    document.querySelectorAll('#tbl-joueurs th[data-sort]').forEach((x) => x.setAttribute('aria-sort', x.dataset.sort === k ? (window.BZ_SORT.dir > 0 ? 'ascending' : 'descending') : 'none'));
+    dash.draw('tbl_joueurs');
+  }));
+
+  dash.onData(() => {
+    const p = dash.params();
+    document.querySelectorAll('#portee [data-portee]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.portee === (p.portee || 'tous'))));
+    document.querySelectorAll('#choix-phase [data-phase]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.phase === (p.phase || 'p2'))));
+    document.querySelectorAll('#rapport').forEach((r) => { r.hidden = !p.adv; });
+    document.querySelectorAll('#detail-match').forEach((r) => { r.hidden = !p.match; });
+  });
+
+  let saved = null;
+  window.addEventListener('beforeprint', () => { saved = [...document.querySelectorAll('.bz section[data-tab]')].map((s) => s.hidden); document.querySelectorAll('.bz section[data-tab]').forEach((s) => { s.hidden = false; }); });
+  window.addEventListener('afterprint', () => { if (!saved) return; document.querySelectorAll('.bz section[data-tab]').forEach((s, i) => { s.hidden = saved[i]; }); saved = null; });
+})();
+</script>
+
+<script>
+// ---------- dessins : aperçu ----------
+(() => {
+  const B = window.BZ;
+  const field = (name, src, f, fmt = (v) => String(v)) => dash.draw(name, (el) => {
+    const s = dash.data(src);
+    if (s.status !== 'ok' || !s.data || !s.data[0] || s.data[0][f] == null) { el.textContent = '—'; return; }
+    el.textContent = fmt(s.data[0][f]);
+  });
+  field('k_fiche', 'sommaire', 'fiche'); field('k_pj', 'sommaire', 'pj');
+  field('k_pctpts', 'sommaire', 'pct_points', B.f1); field('k_pctv', 'sommaire', 'pct_victoires', B.f1);
+  field('k_bp', 'sommaire', 'bp'); field('k_bppm', 'sommaire', 'bp_pm', B.f2);
+  field('k_bc', 'sommaire', 'bc'); field('k_bcpm', 'sommaire', 'bc_pm', B.f2);
+  field('k_diff', 'sommaire', 'diff', (v) => v > 0 ? '+' + v : String(v)); field('k_bl', 'sommaire', 'blanchissages');
+  field('k_anpct', 'sommaire', 'avn_pct', B.f1); field('k_anb', 'sommaire', 'avn_buts'); field('k_ano', 'sommaire', 'avn_occ');
+  field('k_dnpct', 'sommaire', 'dn_pct', B.f1); field('k_dnr', 'sommaire', 'dn_reussis'); field('k_dno', 'sommaire', 'dn_occ');
+  field('k_pun', 'sommaire', 'pun_min'); field('k_punpm', 'sommaire', 'pun_pm', B.f2);
+
+  dash.draw('resume', (el) => {
+    const s = dash.data('sommaire'), g = dash.data('parties');
+    if (s.status !== 'ok' || g.status !== 'ok' || !s.data[0]) { el.textContent = '—'; return; }
+    const r = s.data[0], games = g.data;
+    if (!r.pj) { el.textContent = 'Aucun match joué dans cette sélection.'; return; }
+    const last = games[games.length - 1]; let k = 0; for (let i = games.length - 1; i >= 0 && games[i].resultat === last.resultat; i--) k++;
+    const serie = {V: 'victoire', D: 'défaite', N: 'nulle'}[last.resultat] + (k > 1 ? 's' : '');
+    const lieu = {tous: 'cette saison', p1: 'en Phase 1', p2: 'en Phase 2', tn: 'au tournoi'}[B.scope()];
+    el.replaceChildren(
+      document.createTextNode(`Fiche de ${r.fiche} en ${r.pj} matchs ${lieu} (${r.bp} buts pour, ${r.bc} contre). Série en cours : ${k} ${serie}. Dernier match : `),
+      B.el('b', {}, `${last.bp}-${last.bc}`), document.createTextNode(` contre ${last.adversaire} (${B.dShort(last.date)}).`));
+  });
+
+  dash.draw('forme', (el) => {
+    if (B.notOk(el, 'parties')) return;
+    const g = dash.data('parties').data.slice(-5).reverse();
+    if (!g.length) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Aucun match.')); return; }
+    el.replaceChildren(...g.map((m) => {
+      const c = B.el('div', {class: 'bz-chip', 'data-source': 'parties', 'data-where': 'match_id=' + m.match_id, title: m.adversaire});
+      c.append(B.el('span', {class: 'r r-' + m.resultat}, m.resultat), B.el('span', {class: 's'}, `${m.bp}-${m.bc}`), B.el('span', {class: 'd'}, B.dShort(m.date)), B.el('span', {class: 'd'}, m.adversaire));
+      return c;
+    }));
+  });
+
+  dash.draw('prochains', (el) => {
+    if (B.notOk(el, 'matchs')) return;
+    const up = dash.data('matchs').data.filter((m) => m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)).slice(0, 4);
+    if (!up.length) { el.replaceChildren(B.el('li', {class: 'bz-empty'}, 'Aucun match à venir.')); return; }
+    el.replaceChildren(...up.map((m) => {
+      const d = B.parse(m.date);
+      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'match_id=' + m.match_id});
+      const cal = B.el('div', {class: 'bz-cal'}); cal.append(B.el('span', {class: 'm'}, ['JANV', 'FÉVR', 'MARS', 'AVR', 'MAI', 'JUIN', 'JUIL', 'AOÛT', 'SEPT', 'OCT', 'NOV', 'DÉC'][d.getUTCMonth()]), B.el('span', {class: 'j'}, String(d.getUTCDate())));
+      const info = B.el('div', {class: 'info'});
+      info.append(B.el('b', {}, (m.lieu === 'Domicile' ? 'vs ' : '@ ') + m.adversaire), B.el('span', {}, `${B.dLong(m.date)}, ${B.heure(m.heure)} · ${m.arena}`));
+      const btn = B.el('button', {type: 'button', class: 'bz-btn bz-noprint'}, 'Rapport');
+      btn.setAttribute('aria-label', "Rapport sur l'adversaire : " + m.adversaire);
+      btn.addEventListener('click', () => { dash.setParams({adv: m.adversaire}); document.querySelectorAll('#rapport').forEach((r) => r.scrollIntoView({behavior: 'smooth', block: 'start'})); });
+      li.append(cal, info, btn); return li;
+    }));
+  });
+
+  dash.draw('rap_nom', (el) => { el.textContent = dash.params().adv || '—'; });
+  dash.draw('rap_bilan', (el) => {
+    const adv = dash.params().adv; if (!adv) { el.replaceChildren(); return; }
+    if (B.notOk(el, 'adv_bilan', 'matchs')) return;
+    const r = dash.data('adv_bilan').data.find((x) => x.adversaire === adv);
+    const w = 'adversaire=' + B.enc(adv);
+    if (!r || !r.pj) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Pas encore affronté cette saison.')); return; }
+    const p = B.el('p', {});
+    p.append(document.createTextNode('Fiche '), B.el('b', {'data-source': 'adv_bilan', 'data-field': 'fiche', 'data-where': w}, r.fiche),
+      document.createTextNode(' · buts '), B.el('b', {'data-source': 'adv_bilan', 'data-field': 'bp', 'data-where': w}, String(r.bp)),
+      document.createTextNode(' pour, '), B.el('b', {'data-source': 'adv_bilan', 'data-field': 'bc', 'data-where': w}, String(r.bc)), document.createTextNode(' contre'));
+    const ul = B.el('ul', {class: 'bz-events'});
+    for (const m of dash.data('matchs').data.filter((x) => x.adversaire === adv && x.joue === true)) {
+      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'match_id=' + m.match_id});
+      li.append(B.el('span', {class: 'bz-res', style: 'background:' + B.resColor[m.resultat]}, m.resultat), B.el('span', {}, `${m.bp}-${m.bc} · ${B.dShort(m.date)} · ${m.competition}`));
+      ul.append(li);
+    }
+    el.replaceChildren(p, ul);
+  });
+  dash.draw('rap_classement', (el) => {
+    const adv = dash.params().adv; if (!adv) { el.replaceChildren(); return; }
+    if (B.notOk(el, 'classements')) return;
+    const rows = dash.data('classements').data.filter((r) => r.equipe === adv);
+    if (!rows.length) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Pas au classement de la ligue (équipe de tournoi ou autre section).')); return; }
+    el.replaceChildren(...rows.map((r) => {
+      const w = 'comp=' + r.comp + '&equipe=' + B.enc(r.equipe);
+      const p = B.el('p', {});
+      p.append(B.el('b', {}, r.phase + ' : '), document.createTextNode('rang '), B.el('span', {'data-source': 'classements', 'data-field': 'rang', 'data-where': w}, String(r.rang)),
+        document.createTextNode(`, ${r.v}-${r.d}-${r.n}, `), B.el('span', {'data-source': 'classements', 'data-field': 'pts', 'data-where': w}, String(r.pts)), document.createTextNode(' pts, '),
+        B.el('span', {'data-source': 'classements', 'data-field': 'bp', 'data-where': w}, String(r.bp)), document.createTextNode(' BP / '),
+        B.el('span', {'data-source': 'classements', 'data-field': 'bc', 'data-where': w}, String(r.bc)), document.createTextNode(' BC, AN ' + r.avantage + ', DN ' + r.desavantage));
+      return p;
+    }));
+  });
+  const scorers = (name, eq) => dash.draw(name, (el) => {
+    const adv = dash.params().adv; if (!adv) { el.replaceChildren(); return; }
+    if (B.notOk(el, 'marqueurs_vs')) return;
+    const rows = dash.data('marqueurs_vs').data.filter((r) => r.adversaire === adv && r.equipe === eq).slice(0, 5);
+    if (!rows.length) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Aucun point inscrit.')); return; }
+    const ul = B.el('ul', {class: 'bz-events'});
+    for (const r of rows) {
+      const li = B.el('li', {});
+      li.append(B.el('span', {class: 'tm'}, r.no != null ? '#' + r.no : ''), B.el('span', {}, r.joueur + ' — '), B.el('b', {'data-source': 'marqueurs_vs', 'data-field': 'pts', 'data-where': 'cle=' + B.enc(r.cle)}, String(r.pts)), B.el('span', {}, ` pts (${r.b} B, ${r.a} A)`));
+      ul.append(li);
+    }
+    el.replaceChildren(ul);
+  });
+  scorers('rap_eux', 'Adversaire'); scorers('rap_nous', 'Blitz');
+
+  dash.draw('meneurs', (el) => {
+    if (B.notOk(el, 'joueurs', 'stats_gardiens')) return;
+    const J = dash.data('joueurs').data, G = dash.data('stats_gardiens').data;
+    if (!J.length) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Aucune donnée.')); return; }
+    const top = (k) => J.slice().sort((a, b) => b[k] - a[k] || b.pts - a.pts || a.pj - b.pj)[0];
+    const card = (lbl, src, f, r, key, val, who) => { const c = B.el('div', {class: 'bz-leader'}); c.append(B.el('span', {class: 'lbl'}, lbl), B.el('span', {class: 'v', 'data-source': src, 'data-field': f, 'data-where': key + '=' + B.enc(r[key])}, val), B.el('span', {class: 'n'}, who)); return c; };
+    const items = [['Points', 'pts'], ['Buts', 'b'], ['Passes', 'a'], ['Buts gagnants', 'bg'], ['Buts en AN', 'b_an']].map(([l, k]) => { const r = top(k); return card(l, 'joueurs', k, r, 'joueur', String(r[k]), `#${r.no} ${r.joueur}`); });
+    const g = G.slice().sort((a, b) => b.pj - a.pj)[0];
+    if (g) items.push(card('Moyenne (gardien)', 'stats_gardiens', 'moy', g, 'gardien', B.f2(g.moy), `#${g.no} ${g.gardien} · ${g.v}-${g.d}-${g.n}`));
+    el.replaceChildren(...items);
+  });
+
+  dash.draw('graph_buts', (el) => {
+    if (B.notOk(el, 'parties')) return;
+    const data = dash.data('parties').data;
+    el.replaceChildren(); if (!data.length) { el.append(B.el('p', {class: 'bz-empty'}, 'Aucun match.')); return; }
+    const W = el.clientWidth || 600, H = 250, m = {t: 10, r: 8, b: 50, l: 28};
+    const x0 = d3.scaleBand().domain(data.map((d) => d.match_id)).range([m.l, W - m.r]).padding(0.25);
+    const x1 = d3.scaleBand().domain(['bp', 'bc']).range([0, x0.bandwidth()]).padding(0.08);
+    const y = d3.scaleLinear().domain([0, Math.max(4, d3.max(data, (d) => Math.max(d.bp, d.bc)))]).nice().range([H - m.b, m.t]);
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Buts pour et contre à chaque match joué');
+    svg.append('g').attr('class', 'grid').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickFormat(''));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat(d3.format('d')));
+    const step = Math.ceil(data.length / Math.max(1, Math.floor((W - m.l - m.r) / 72)));
+    const xa = svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x0).tickFormat((id, i) => i % step ? '' : B.dShort(data[i].date)).tickSizeOuter(0));
+    xa.selectAll('.tick').append('text').attr('y', 36).attr('fill', 'currentColor').attr('class', 'res').text((id, i) => i % step ? '' : data[i].resultat).style('fill', (id, i) => B.resColor[data[i].resultat]).style('font-weight', 600);
+    const t = B.tip(el);
+    const g = svg.append('g').selectAll('g').data(data).join('g').attr('transform', (d) => `translate(${x0(d.match_id)},0)`);
+    g.selectAll('rect').data((d) => [{k: 'bp', v: d.bp, d}, {k: 'bc', v: d.bc, d}]).join('rect')
+      .attr('x', (d) => x1(d.k)).attr('width', x1.bandwidth()).attr('y', (d) => y(d.v)).attr('height', (d) => y(0) - y(d.v)).attr('rx', 2)
+      .style('fill', (d) => d.k === 'bp' ? 'var(--color-ok)' : 'var(--color-bad)');
+    g.append('rect').attr('x', 0).attr('width', x0.bandwidth()).attr('y', m.t).attr('height', H - m.b - m.t).attr('fill', 'transparent')
+      .on('pointermove', (ev, d) => B.showTip(el, t, ev, [`${B.dLong(d.date)} · ${d.competition}`, `${d.lieu === 'Domicile' ? 'vs' : '@'} ${d.adversaire}`, `${B.resLabel[d.resultat]} ${d.bp}-${d.bc}`]))
+      .on('pointerleave', () => { t.hidden = true; });
+  });
+
+  dash.draw('leg_b', (el) => { el.style.background = dash.colors[0]; });
+  dash.draw('leg_a', (el) => { el.style.background = dash.colors[1]; });
+  dash.draw('graph_prod', (el) => {
+    if (B.notOk(el, 'joueurs')) return;
+    const data = dash.data('joueurs').data.filter((d) => d.pts > 0);
+    el.replaceChildren(); if (!data.length) { el.append(B.el('p', {class: 'bz-empty'}, 'Aucun point.')); return; }
+    const W = el.clientWidth || 600, row = 24, m = {t: 4, r: 30, b: 4, l: 0};
+    const H = m.t + m.b + row * data.length;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Points de chaque joueur, séparés en buts et passes');
+    const labels = svg.append('g').selectAll('text').data(data).join('text').attr('class', 'axis').text((d) => `#${d.no} ${d.joueur}`).attr('y', (d, i) => m.t + i * row + row / 2 + 4).style('fill', 'var(--cds-text-secondary)').style('font-size', 'var(--cds-font-size-caption)');
+    const lw = d3.max(labels.nodes(), (n) => n.getComputedTextLength()) || 90;
+    const x = d3.scaleLinear().domain([0, d3.max(data, (d) => d.pts)]).range([lw + 10, W - m.r]);
+    const t = B.tip(el);
+    const g = svg.append('g').selectAll('g').data(data).join('g').attr('transform', (d, i) => `translate(0,${m.t + i * row + 4})`);
+    g.append('rect').attr('x', x(0)).attr('width', (d) => x(d.b) - x(0)).attr('height', row - 8).attr('rx', 2).style('fill', dash.colors[0]);
+    g.append('rect').attr('x', (d) => x(d.b)).attr('width', (d) => x(d.pts) - x(d.b)).attr('height', row - 8).attr('rx', 2).style('fill', dash.colors[1]);
+    g.append('text').attr('x', (d) => x(d.pts) + 5).attr('y', row / 2).text((d) => d.pts).style('fill', 'var(--color-fg)').style('font-size', 'var(--cds-font-size-caption)');
+    g.append('rect').attr('x', 0).attr('width', W).attr('height', row).attr('y', -4).attr('fill', 'transparent')
+      .on('pointermove', (ev, d) => B.showTip(el, t, ev, [`#${d.no} ${d.joueur} · ${d.pj} PJ`, `${d.b} buts, ${d.a} passes, ${d.pts} points`]))
+      .on('pointerleave', () => { t.hidden = true; });
+  });
+})();
+</script>
+
+<script>
+// ---------- dessins : joueurs, matchs, avancées, classement ----------
+(() => {
+  const B = window.BZ;
+  const td = (v, cls) => B.el('td', cls ? {class: cls} : {}, v == null ? '' : String(v));
+
+  dash.draw('tbl_joueurs', (el) => {
+    if (dash.data('joueurs').status !== 'ok') { el.replaceChildren(); return; }
+    const s = window.BZ_SORT || {k: 'pts', dir: -1};
+    const rows = dash.data('joueurs').data.slice().sort((a, b) => {
+      const va = a[s.k], vb = b[s.k];
+      const c = typeof va === 'string' ? va.localeCompare(vb) : (va - vb);
+      return s.dir * c || b.pts - a.pts || a.joueur.localeCompare(b.joueur);
+    });
+    el.replaceChildren(...rows.map((r) => {
+      const tr = B.el('tr', {});
+      const name = B.el('td', {class: 'l'}, r.joueur); if (r.affilie) name.append(B.el('span', {class: 'bz-badge'}, 'RA'));
+      tr.append(td(r.no, 'l'), name, td(r.position, 'l'), td(r.pj), td(r.b), td(r.a), B.el('td', {}, ''), td(B.f2(r.pts_pm)), td(r.b_an), td(r.b_dn), td(r.bg), td(r.pun));
+      tr.children[6].append(B.el('b', {}, String(r.pts)));
+      return tr;
+    }));
+  });
+
+  dash.draw('tbl_gardiens', (el) => {
+    if (dash.data('stats_gardiens').status !== 'ok') { el.replaceChildren(); return; }
+    el.replaceChildren(...dash.data('stats_gardiens').data.map((r) => { const tr = B.el('tr', {}); tr.append(td(r.no, 'l'), td(r.gardien, 'l'), td(r.pj), td(r.v), td(r.d), td(r.n), td(r.bc), td(B.f2(r.moy)), td(r.bl)); return tr; }));
+  });
+
+  dash.draw('tbl_matchs', (el) => {
+    if (dash.data('parties').status !== 'ok') { el.replaceChildren(); return; }
+    const sel = String(dash.params().match || '');
+    el.replaceChildren(...dash.data('parties').data.slice().reverse().map((r) => {
+      const tr = B.el('tr', {class: 'click' + (String(r.match_id) === sel ? ' me' : ''), 'data-key': String(r.match_id), tabindex: '0'});
+      const res = B.el('td', {class: 'l'}); res.append(B.el('span', {class: 'bz-res', style: 'background:' + B.resColor[r.resultat]}, r.resultat));
+      tr.append(td(B.dShort(r.date), 'l'), td(r.competition, 'l'), td(r.adversaire, 'l'), td(r.lieu === 'Domicile' ? 'Dom.' : 'Vis.', 'l'), td(r.bp), td(r.bc), res);
+      const open = () => { dash.setParams({match: String(r.match_id)}); document.querySelectorAll('#detail-match').forEach((d) => d.scrollIntoView({behavior: 'smooth', block: 'nearest'})); };
+      tr.addEventListener('click', open); tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+      return tr;
+    }));
+  });
+
+  dash.draw('det_titre', (el) => {
+    const id = String(dash.params().match || ''); const s = dash.data('matchs');
+    const m = s.status === 'ok' ? s.data.find((x) => String(x.match_id) === id) : null;
+    el.textContent = m ? `${B.dLong(m.date)} · ${m.lieu === 'Domicile' ? 'vs' : '@'} ${m.adversaire} · ${B.resLabel[m.resultat]} ${m.bp}-${m.bc}` : '—';
+  });
+  const events = (name, src, fmt) => dash.draw(name, (el) => {
+    const id = String(dash.params().match || ''); if (!id) { el.replaceChildren(); return; }
+    if (dash.data(src).status !== 'ok') { el.replaceChildren(); return; }
+    const rows = dash.data(src).data.filter((x) => String(x.match_id) === id).sort((a, b) => a.periode - b.periode || a.temps.localeCompare(b.temps));
+    if (!rows.length) { el.replaceChildren(B.el('li', {class: 'bz-empty'}, 'Aucun.')); return; }
+    el.replaceChildren(...rows.map((r) => { const li = B.el('li', {class: r.equipe === 'Blitz' ? 'us' : 'them'}); li.append(B.el('span', {class: 'tm'}, `P${r.periode} ${r.temps}`), B.el('span', {}, fmt(r))); return li; }));
+  });
+  events('det_buts', 'buts', (r) => {
+    const who = (n, no) => n ? `${n}${no != null ? ' (' + no + ')' : ''}` : '';
+    const ast = [who(r.passe1, r.no1), who(r.passe2, r.no2)].filter(Boolean).join(', ');
+    const tags = [r.avantage && 'AN', r.desavantage && 'DN', r.filet_desert && 'FD', r.but_gagnant && 'BG'].filter(Boolean).join(' ');
+    return `${r.equipe === 'Blitz' ? 'Blitz' : 'Adv.'} ${r.score_blitz}-${r.score_adv} · ${who(r.marqueur, r.no)}${ast ? ' — passes : ' + ast : ' — sans aide'}${tags ? ' · ' + tags : ''}`;
+  });
+  events('det_pen', 'penalites', (r) => `${r.equipe === 'Blitz' ? 'Blitz' : 'Adv.'} · ${r.joueur || ''}${r.no != null ? ' (' + r.no + ')' : ''} — ${r.infraction} (${r.duree})`);
+
+  dash.draw('tbl_calendrier', (el) => {
+    if (dash.data('matchs').status !== 'ok') { el.replaceChildren(); return; }
+    const up = dash.data('matchs').data.filter((m) => m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure));
+    el.replaceChildren(...up.map((r) => { const tr = B.el('tr', {'data-key': String(r.match_id)}); tr.append(td(B.dLong(r.date), 'l'), td(B.heure(r.heure), 'l'), td(r.adversaire, 'l'), td(r.lieu, 'l'), td(r.arena, 'l')); return tr; }));
+  });
+
+  dash.draw('graph_periodes', (el) => {
+    if (B.notOk(el, 'periodes')) return;
+    const data = dash.data('periodes').data.filter((d) => d.periode !== 'T'); el.replaceChildren();
+    const W = el.clientWidth || 400, H = 220, m = {t: 18, r: 8, b: 28, l: 28};
+    const x0 = d3.scaleBand().domain(data.map((d) => d.libelle)).range([m.l, W - m.r]).padding(0.3);
+    const x1 = d3.scaleBand().domain(['bp', 'bc']).range([0, x0.bandwidth()]).padding(0.1);
+    const y = d3.scaleLinear().domain([0, Math.max(4, d3.max(data, (d) => Math.max(d.bp, d.bc)))]).nice().range([H - m.b, m.t]);
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Buts pour et contre par période');
+    svg.append('g').attr('class', 'grid').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickFormat(''));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat(d3.format('d')));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x0).tickSizeOuter(0));
+    const t = B.tip(el);
+    const g = svg.append('g').selectAll('g').data(data).join('g').attr('transform', (d) => `translate(${x0(d.libelle)},0)`);
+    const bars = g.selectAll('g').data((d) => [{k: 'bp', v: d.bp, d}, {k: 'bc', v: d.bc, d}]).join('g');
+    bars.append('rect').attr('x', (d) => x1(d.k)).attr('width', x1.bandwidth()).attr('y', (d) => y(d.v)).attr('height', (d) => y(0) - y(d.v)).attr('rx', 2).style('fill', (d) => d.k === 'bp' ? 'var(--color-ok)' : 'var(--color-bad)')
+      .on('pointermove', (ev, d) => B.showTip(el, t, ev, [d.d.libelle, `${d.k === 'bp' ? 'Buts pour' : 'Buts contre'} : ${d.v}`])).on('pointerleave', () => { t.hidden = true; });
+    bars.append('text').attr('x', (d) => x1(d.k) + x1.bandwidth() / 2).attr('y', (d) => y(d.v) - 4).attr('text-anchor', 'middle').text((d) => d.v).style('fill', 'var(--color-fg)').style('font-size', 'var(--cds-font-size-caption)');
+  });
+
+  const simpleTable = (name, src, cols) => dash.draw(name, (el) => {
+    if (dash.data(src).status !== 'ok') { el.replaceChildren(); return; }
+    el.replaceChildren(...dash.data(src).data.map((r) => { const tr = B.el('tr', {}); cols.forEach((c, i) => tr.append(td(r[c], i ? '' : 'l'))); return tr; }));
+  });
+  simpleTable('tbl_situations', 'situations', ['situation', 'bp', 'bc']);
+  dash.draw('tbl_periodes', (el) => {
+    if (dash.data('periodes').status !== 'ok') { el.replaceChildren(); return; }
+    el.replaceChildren(...dash.data('periodes').data.map((r) => {
+      const tr = B.el('tr', {class: r.periode === 'T' ? 'me' : ''});
+      const dd = td(r.diff > 0 ? '+' + r.diff : r.diff);
+      dd.style.color = r.diff > 0 ? 'var(--color-ok)' : r.diff < 0 ? 'var(--color-bad)' : '';
+      tr.append(td(r.libelle, 'l'), td(r.bp), td(r.bc), dd);
+      return tr;
+    }));
+  });
+  simpleTable('tbl_splits', 'splits', ['contexte', 'pj', 'v', 'd', 'n', 'bp', 'bc']);
+
+  dash.draw('graph_diff', (el) => {
+    if (B.notOk(el, 'parties')) return;
+    const data = dash.data('parties').data; el.replaceChildren();
+    if (!data.length) { el.append(B.el('p', {class: 'bz-empty'}, 'Aucun match.')); return; }
+    const W = el.clientWidth || 400, H = 220, m = {t: 12, r: 12, b: 28, l: 32};
+    const x = d3.scalePoint().domain(data.map((d) => d.match_id)).range([m.l, W - m.r]).padding(0.5);
+    const ext = d3.extent([0, ...data.map((d) => d.diff_cumul)]);
+    const y = d3.scaleLinear().domain(ext).nice().range([H - m.b, m.t]);
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Différentiel de buts cumulatif au fil des matchs');
+    svg.append('g').attr('class', 'grid').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickFormat(''));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat(d3.format('+d')));
+    svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    const step = Math.ceil(data.length / Math.max(1, Math.floor((W - m.l - m.r) / 72)));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).tickFormat((id, i) => i % step ? '' : B.dShort(data[i].date)).tickSizeOuter(0));
+    svg.append('path').datum(data).attr('fill', 'none').style('stroke', dash.colors[0]).attr('stroke-width', 2).attr('d', d3.line().x((d) => x(d.match_id)).y((d) => y(d.diff_cumul)));
+    const t = B.tip(el);
+    svg.append('g').selectAll('circle').data(data).join('circle').attr('cx', (d) => x(d.match_id)).attr('cy', (d) => y(d.diff_cumul)).attr('r', 4).style('fill', (d) => B.resColor[d.resultat])
+      .on('pointermove', (ev, d) => B.showTip(el, t, ev, [`${B.dLong(d.date)} · ${d.adversaire}`, `${B.resLabel[d.resultat]} ${d.bp}-${d.bc} · cumul ${B.fs(d.diff_cumul)}`])).on('pointerleave', () => { t.hidden = true; });
+  });
+
+  dash.draw('graph_inf', (el) => {
+    if (B.notOk(el, 'infractions')) return;
+    const data = dash.data('infractions').data.slice(0, 8); el.replaceChildren();
+    if (!data.length) { el.append(B.el('p', {class: 'bz-empty'}, 'Aucune pénalité.')); return; }
+    const W = el.clientWidth || 400, row = 26, m = {t: 4, r: 30, b: 4};
+    const H = m.t + m.b + row * data.length;
+    const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Nombre de pénalités par infraction');
+    const labels = svg.append('g').selectAll('text').data(data).join('text').text((d) => d.infraction).attr('y', (d, i) => m.t + i * row + row / 2 + 4).style('fill', 'var(--cds-text-secondary)').style('font-size', 'var(--cds-font-size-caption)');
+    const lw = Math.min(W * 0.55, d3.max(labels.nodes(), (n) => n.getComputedTextLength()) || 100);
+    const x = d3.scaleLinear().domain([0, d3.max(data, (d) => d.nombre)]).range([lw + 10, W - m.r]);
+    const t = B.tip(el);
+    const g = svg.append('g').selectAll('g').data(data).join('g').attr('transform', (d, i) => `translate(0,${m.t + i * row + 4})`);
+    g.append('rect').attr('x', x(0)).attr('width', (d) => x(d.nombre) - x(0)).attr('height', row - 10).attr('rx', 2).style('fill', dash.colors[0])
+      .on('pointermove', (ev, d) => B.showTip(el, t, ev, [d.infraction, `${d.nombre} pénalité(s), ${d.minutes} min`])).on('pointerleave', () => { t.hidden = true; });
+    g.append('text').attr('x', (d) => x(d.nombre) + 5).attr('y', (row - 10) / 2 + 4).text((d) => d.nombre).style('fill', 'var(--color-fg)').style('font-size', 'var(--cds-font-size-caption)');
+  });
+
+  dash.draw('cl_titre', (el) => { el.textContent = (dash.params().phase || 'p2') === 'p1' ? 'M15 B Saison Vallée – Phase 1' : 'M15 B Vallée – Phase 2, Division 2'; });
+  dash.draw('tbl_classement', (el) => {
+    if (dash.data('classements').status !== 'ok') { el.replaceChildren(); return; }
+    const ph = dash.params().phase || 'p2';
+    el.replaceChildren(...dash.data('classements').data.filter((r) => r.comp === ph).sort((a, b) => a.rang - b.rang).map((r) => {
+      const tr = B.el('tr', {class: /BLITZ 2/.test(r.equipe) ? 'me' : '', 'data-key': encodeURIComponent(r.comp) + ',' + encodeURIComponent(r.equipe)});
+      tr.append(td(r.rang), td(r.equipe, 'l'), td(r.pj), td(r.v), td(r.d), td(r.n), B.el('td', {}, ''), td(r.bp), td(r.bc), td(r.diff > 0 ? '+' + r.diff : r.diff), td(r.pun_min), td(r.avantage), td(r.desavantage), td(r.esprit_sportif));
+      tr.children[6].append(B.el('b', {}, String(r.pts)));
+      return tr;
+    }));
+  });
+})();
+</script>
+
+</div>
+</body>
+</html>
