@@ -1,6 +1,7 @@
-# M15 B – Blitz 2 Varennes – Tableau de bord 2026-27
+# M15 B – Blitz Varennes – Tableau de bord 2026-27
 
-Tableau de bord de l'équipe Blitz 2 Varennes (M15 B, Ligue de hockey récréative du Richelieu).
+Tableau de bord des équipes Blitz 1 et Blitz 2 Varennes (M15 B, Ligue de hockey récréative du Richelieu).
+Le menu déroulant en haut de la page change d'équipe; `?equipe=b1` ou `?equipe=b2` dans l'adresse ouvre directement l'une ou l'autre.
 Les statistiques sont compilées à partir des feuilles de match publiées sur Spordle.
 
 - `index.html` : la page (aucune installation requise, s'ouvre telle quelle sur GitHub Pages).

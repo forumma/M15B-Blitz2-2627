@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>M15 B – Blitz 2 Varennes – Tableau de bord</title>
+<title>M15 B – Blitz Varennes – Tableau de bord</title>
 <script>
 // Thème sombre par défaut ; le choix du visiteur est retenu dans son navigateur.
 (() => { let t = 'dark'; try { t = localStorage.getItem('bz-theme') || 'dark'; } catch (e) {} document.documentElement.dataset.theme = t; })();
@@ -45,7 +45,9 @@ window.dash = (() => {
   const FILES = {matchs: 'data/matchs.json', buts: 'data/buts.json', penalites: 'data/penalites.json', alignements: 'data/alignements.json', gardiens: 'data/gardiens.json', classements: 'data/classements.json'};
   const raw = {}, calcs = {}, draws = new Map(), onDataFns = [];
   let loaded = false, failed = false, cache = {}, scheduled = false;
-  let params = {portee: 'tous', phase: 'p2', adv: '', match: ''};
+  const DEF = {portee: 'tous', phase: 'p2', adv: '', match: '', club: 'b2'};
+  let params = {...DEF};
+  try { const q = new URLSearchParams(location.search).get('equipe'); if (q === 'b1' || q === 'b2') params.club = q; } catch (e) {}
   const data = (id) => {
     if (cache[id]) return cache[id];
     let r;
@@ -84,9 +86,13 @@ window.dash = (() => {
     },
     onData: (fn) => { onDataFns.push(fn); },
     params: () => ({...params}),
-    setParams: (o) => { for (const [k, v] of Object.entries(o)) params[k] = v == null ? '' : v; schedule(); },
-    resetParams: () => { params = {portee: 'tous', phase: 'p2', adv: '', match: ''}; schedule(); },
-    setLink: (name) => { try { history.replaceState(null, '', '#' + name); } catch (e) {} },
+    setParams: (o) => {
+      for (const [k, v] of Object.entries(o)) params[k] = v == null ? '' : v;
+      if ('club' in o) { try { const u = new URL(location.href); u.searchParams.set('equipe', params.club); history.replaceState(null, '', u); } catch (e) {} }
+      schedule();
+    },
+    resetParams: () => { params = {...DEF}; schedule(); },
+    setLink: (name) => { try { history.replaceState(null, '', location.pathname + location.search + '#' + name); } catch (e) {} },
     refresh: () => {}
   };
   document.addEventListener('DOMContentLoaded', () => {
@@ -123,6 +129,8 @@ window.dash = (() => {
 .bz-kicker{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);text-transform:uppercase;letter-spacing:.06em;margin:0}
 .bz-title{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:0;line-height:1.15}
 .bz-lede{margin:0;color:var(--color-fg-muted)}
+.bz-team{font:inherit;font-size:inherit;font-family:var(--font-anthropic-serif);color:var(--color-fg);background-color:transparent;border:0;border-bottom:2px dashed var(--color-border-line);padding:0 34px 2px 0;cursor:pointer;max-width:100%}
+.bz-team:focus-visible{outline:2px solid var(--color-fg);outline-offset:2px}
 .bz-bar{display:flex;flex-wrap:wrap;gap:var(--cds-gap-sm);align-items:center;justify-content:space-between}
 .bz-seg{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--color-border-line);border-radius:999px;background:var(--color-panel)}
 .bz-seg button{font:inherit;font-size:var(--cds-font-size-caption);border:0;background:transparent;color:var(--color-fg-muted);padding:6px 12px;border-radius:999px;cursor:pointer}
@@ -194,7 +202,7 @@ window.dash = (() => {
 <div class="bz">
   <header class="bz-head" id="entete">
     <p class="bz-kicker">Ligue de hockey récréative du Richelieu · Saison 2026-27</p>
-    <h1 class="bz-title">M15 B – Blitz 2 Varennes</h1>
+    <h1 class="bz-title">M15 B – <select class="dash-select bz-team" id="choix-equipe" aria-label="Équipe"><option value="b2">Blitz 2 Varennes</option><option value="b1">Blitz 1 Varennes</option></select></h1>
     <p class="bz-lede" id="resume"><span data-draw="resume">—</span></p>
   </header>
 
@@ -401,7 +409,7 @@ window.dash = (() => {
     <div class="bz-card" id="calendrier">
       <h3>Calendrier à venir</h3>
       <div class="bz-tw">
-        <table class="bz-table" data-source="matchs" data-row-key="match_id">
+        <table class="bz-table" data-source="matchs" data-row-key="club,match_id">
           <thead><tr>
             <th class="l" data-field="date">Date</th>
             <th class="l" data-field="heure">Heure</th>
@@ -474,14 +482,14 @@ window.dash = (() => {
   <section id="classement" data-tab="classement" class="bz" aria-label="Classement" hidden>
     <div class="bz-bar bz-noprint">
       <div class="bz-seg" role="group" aria-label="Phase" id="choix-phase">
-        <button type="button" data-phase="p2" aria-pressed="true">Phase 2 – Vallée Div. 2</button>
-        <button type="button" data-phase="p1" aria-pressed="false">Phase 1 – Vallée</button>
+        <button type="button" data-phase="p2" aria-pressed="true">Phase 2</button>
+        <button type="button" data-phase="p1" aria-pressed="false">Phase 1</button>
       </div>
     </div>
     <div class="bz-card" id="tableau-classement" data-embeddable>
       <h3 data-draw="cl_titre">—</h3>
       <div class="bz-tw">
-        <table class="bz-table" data-source="classements" data-row-key="comp,equipe">
+        <table class="bz-table" data-source="classements" data-row-key="phase_id,equipe">
           <thead><tr>
             <th data-field="rang">Rang</th>
             <th class="l" data-field="equipe">Équipe</th>
@@ -496,7 +504,7 @@ window.dash = (() => {
     </div>
   </section>
 
-  <p class="bz-note" id="pied">Données compilées des feuilles de match publiées sur Spordle (LHRR et Tournoi national M15 de Montréal-Est), en date du 20 décembre 2026. Les noms sont abrégés (prénom + initiale).</p>
+  <p class="bz-note" id="pied">Données compilées des feuilles de match publiées sur Spordle (LHRR, Tournoi national M15 de Montréal-Est et Coupe Roussillon), en date du 21 décembre 2026. Les noms sont abrégés (prénom + initiale).</p>
 </div>
 
 <script>
@@ -528,7 +536,9 @@ window.BZ = (() => {
     t.style.left = x + 'px'; t.style.top = y + 'px';
   };
   const scope = () => dash.params().portee || 'tous';
-  return {fr, f1, f2, fs, dLong, dShort, heure, resColor, resLabel, el, enc, notOk, tip, showTip, scope, parse};
+  const club = () => dash.params().club || 'b2';
+  const clubName = {b2: 'BLITZ 2 VARENNES', b1: 'BLITZ 1 VARENNES'};
+  return {fr, f1, f2, fs, dLong, dShort, heure, resColor, resLabel, el, enc, notOk, tip, showTip, scope, club, clubName, parse};
 })();
 </script>
 
@@ -538,9 +548,9 @@ dash.calc('parties', {
   title: 'Matchs joués (filtre)', description: 'Matchs joués, selon la compétition choisie en haut de page.',
   inputs: ['matchs'],
   fn: (matchs) => {
-    const p = dash.params().portee || 'tous';
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
     let cum = 0;
-    return matchs.filter((m) => m.joue === true && (p === 'tous' || m.comp === p))
+    return matchs.filter((m) => m.club === c && m.joue === true && (p === 'tous' || m.comp === p))
       .sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure))
       .map((m) => { cum += m.bp - m.bc; return {match_id: m.match_id, date: m.date, heure: m.heure, comp: m.comp, competition: m.competition, adversaire: m.adversaire, lieu: m.lieu, bp: m.bp, bc: m.bc, resultat: m.resultat, gardien: m.gardien, diff_cumul: cum}; });
   }
@@ -550,8 +560,8 @@ dash.calc('sommaire', {
   title: "Sommaire de l'équipe (filtre)", description: 'Fiche, buts, unités spéciales et pénalités des matchs joués selon le filtre.',
   inputs: ['matchs'],
   fn: (matchs) => {
-    const p = dash.params().portee || 'tous';
-    const g = matchs.filter((m) => m.joue === true && (p === 'tous' || m.comp === p));
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
+    const g = matchs.filter((m) => m.club === c && m.joue === true && (p === 'tous' || m.comp === p));
     const n = g.length, sum = (k) => g.reduce((s, m) => s + (Number(m[k]) || 0), 0);
     const v = g.filter((m) => m.resultat === 'V').length, d = g.filter((m) => m.resultat === 'D').length, nul = g.filter((m) => m.resultat === 'N').length;
     const bp = sum('bp'), bc = sum('bc'), ab = sum('avn_buts'), ao = sum('avn_occ'), dr = sum('dn_reussis'), dq = sum('dn_occ'), pun = sum('pun_min');
@@ -569,7 +579,7 @@ dash.calc('joueurs', {
   title: 'Statistiques des joueurs (filtre)', description: 'Matchs, buts, passes et pénalités par joueur, à partir des alignements et des feuilles de match.',
   inputs: ['alignements', 'buts', 'penalites'],
   fn: (alignements, buts, penalites) => {
-    const p = dash.params().portee || 'tous', ok = (r) => p === 'tous' || r.comp === p;
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2', ok = (r) => r.club === c && (p === 'tous' || r.comp === p);
     const M = new Map();
     for (const l of alignements) {
       if (!ok(l) || l.position === 'G') continue;
@@ -593,10 +603,10 @@ dash.calc('stats_gardiens', {
   title: 'Statistiques des gardiens (filtre)', description: 'Fiche, buts accordés et blanchissages par gardien.',
   inputs: ['gardiens'],
   fn: (gardiens) => {
-    const p = dash.params().portee || 'tous';
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
     const M = new Map();
     for (const g of gardiens) {
-      if (!(p === 'tous' || g.comp === p)) continue;
+      if (g.club !== c || !(p === 'tous' || g.comp === p)) continue;
       let r = M.get(g.gardien);
       if (!r) { r = {gardien: g.gardien, no: g.no, pj: 0, v: 0, d: 0, n: 0, bc: 0, moy: 0, bl: 0}; M.set(g.gardien, r); }
       r.pj += 1; r.bc += Number(g.buts_contre) || 0;
@@ -611,9 +621,9 @@ dash.calc('periodes', {
   title: 'Buts par période (filtre)', description: 'Buts marqués et encaissés dans chaque période, avec le total.',
   inputs: ['buts'],
   fn: (buts) => {
-    const p = dash.params().portee || 'tous';
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
     const rows = [1, 2, 3].map((n) => ({periode: n, libelle: n + (n === 1 ? 're' : 'e') + ' période', bp: 0, bc: 0}));
-    for (const b of buts) { if (!(p === 'tous' || b.comp === p)) continue; const r = rows[Number(b.periode) - 1]; if (r) r[b.equipe === 'Blitz' ? 'bp' : 'bc'] += 1; }
+    for (const b of buts) { if (b.club !== c || !(p === 'tous' || b.comp === p)) continue; const r = rows[Number(b.periode) - 1]; if (r) r[b.equipe === 'Blitz' ? 'bp' : 'bc'] += 1; }
     const tot = {periode: 'T', libelle: 'Total', bp: d3.sum(rows, (r) => r.bp), bc: d3.sum(rows, (r) => r.bc)};
     return [...rows, tot].map((r) => ({...r, diff: r.bp - r.bc}));
   }
@@ -623,10 +633,10 @@ dash.calc('situations', {
   title: 'Buts selon la situation (filtre)', description: "Buts pour et contre à forces égales, en avantage, en désavantage et dans un filet désert.",
   inputs: ['buts'],
   fn: (buts) => {
-    const p = dash.params().portee || 'tous';
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
     const rows = {eg: {situation: 'Forces égales', bp: 0, bc: 0}, an: {situation: 'Avantage numérique', bp: 0, bc: 0}, dn: {situation: 'Désavantage numérique', bp: 0, bc: 0}, fd: {situation: 'Filet désert', bp: 0, bc: 0}};
     for (const b of buts) {
-      if (!(p === 'tous' || b.comp === p)) continue;
+      if (b.club !== c || !(p === 'tous' || b.comp === p)) continue;
       const nous = b.equipe === 'Blitz';
       // un but de l'adversaire en avantage = un but contre le Blitz en désavantage
       const k = b.avantage ? (nous ? 'an' : 'dn') : b.desavantage ? (nous ? 'dn' : 'an') : 'eg';
@@ -641,7 +651,8 @@ dash.calc('splits', {
   title: 'Fiche selon le contexte (filtre)', description: 'Fiche à domicile, à l\'étranger, selon qui marque le premier but et selon le pointage après 2 périodes.',
   inputs: ['parties', 'buts'],
   fn: (parties, buts) => {
-    const byGame = d3.group(buts, (b) => b.match_id);
+    const c = dash.params().club || 'b2';
+    const byGame = d3.group(buts.filter((b) => b.club === c), (b) => b.match_id);
     const mk = (contexte) => ({contexte, pj: 0, v: 0, d: 0, n: 0, bp: 0, bc: 0});
     const rows = [mk('Domicile'), mk('Visiteur'), mk('Blitz marque le premier but'), mk("L'adversaire marque le premier but"), mk('En avance après 2 périodes'), mk('Égalité après 2 périodes'), mk('En retard après 2 périodes')];
     const add = (r, m) => { r.pj += 1; r.bp += m.bp; r.bc += m.bc; if (m.resultat === 'V') r.v += 1; else if (m.resultat === 'D') r.d += 1; else r.n += 1; };
@@ -660,10 +671,10 @@ dash.calc('infractions', {
   title: 'Infractions du Blitz 2 (filtre)', description: 'Nombre de pénalités et minutes par type d\'infraction.',
   inputs: ['penalites'],
   fn: (penalites) => {
-    const p = dash.params().portee || 'tous';
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
     const M = new Map();
     for (const x of penalites) {
-      if (!(p === 'tous' || x.comp === p) || x.equipe !== 'Blitz') continue;
+      if (x.club !== c || !(p === 'tous' || x.comp === p) || x.equipe !== 'Blitz') continue;
       const r = M.get(x.infraction) || {infraction: x.infraction, nombre: 0, minutes: 0};
       r.nombre += 1; r.minutes += Number(x.minutes) || 0; M.set(x.infraction, r);
     }
@@ -672,11 +683,13 @@ dash.calc('infractions', {
 });
 
 dash.calc('adv_bilan', {
-  title: 'Bilan contre chaque adversaire', description: 'Fiche de la saison (tous les matchs) contre chaque adversaire.',
+  title: 'Bilan contre chaque adversaire', description: "Fiche de la saison (tous les matchs) de l'équipe choisie contre chaque adversaire.",
   inputs: ['matchs'],
   fn: (matchs) => {
+    const c = dash.params().club || 'b2';
     const M = new Map();
     for (const m of matchs) {
+      if (m.club !== c) continue;
       const r = M.get(m.adversaire) || {adversaire: m.adversaire, pj: 0, v: 0, d: 0, n: 0, bp: 0, bc: 0, fiche: '0-0-0'};
       if (m.joue === true) { r.pj += 1; r.bp += m.bp; r.bc += m.bc; if (m.resultat === 'V') r.v += 1; else if (m.resultat === 'D') r.d += 1; else r.n += 1; }
       r.fiche = `${r.v}-${r.d}-${r.n}`; M.set(m.adversaire, r);
@@ -689,9 +702,11 @@ dash.calc('marqueurs_vs', {
   title: 'Marqueurs par adversaire', description: 'Buts et passes de chaque joueur dans les matchs contre chaque adversaire (les deux équipes).',
   inputs: ['buts'],
   fn: (buts) => {
+    const c = dash.params().club || 'b2';
     const M = new Map();
     const get = (adv, eq, j, no) => { const k = adv + '|' + eq + '|' + j; let r = M.get(k); if (!r) { r = {cle: k, adversaire: adv, equipe: eq, joueur: j, no, b: 0, a: 0, pts: 0}; M.set(k, r); } return r; };
     for (const b of buts) {
+      if (b.club !== c) continue;
       if (b.marqueur) get(b.adversaire, b.equipe, b.marqueur, b.no).b += 1;
       if (b.passe1) get(b.adversaire, b.equipe, b.passe1, b.no1).a += 1;
       if (b.passe2) get(b.adversaire, b.equipe, b.passe2, b.no2).a += 1;
@@ -714,6 +729,7 @@ dash.calc('marqueurs_vs', {
   if (['apercu', 'joueurs', 'matchs', 'avancees', 'classement'].includes(h)) showTab(h, false);
 
   document.querySelectorAll('#portee [data-portee]').forEach((b) => b.addEventListener('click', () => dash.setParams({portee: b.dataset.portee, match: null})));
+  document.querySelectorAll('#choix-equipe').forEach((sel) => sel.addEventListener('change', () => dash.setParams({club: sel.value, match: null, adv: null})));
   document.querySelectorAll('#choix-phase [data-phase]').forEach((b) => b.addEventListener('click', () => dash.setParams({phase: b.dataset.phase})));
   document.querySelectorAll('#rapport-fermer').forEach((b) => b.addEventListener('click', () => dash.setParams({adv: null})));
   document.querySelectorAll('#detail-fermer').forEach((b) => b.addEventListener('click', () => dash.setParams({match: null})));
@@ -726,6 +742,7 @@ dash.calc('marqueurs_vs', {
 
   dash.onData(() => {
     const p = dash.params();
+    document.querySelectorAll('#choix-equipe').forEach((sel) => { if (document.activeElement !== sel) sel.value = p.club || 'b2'; });
     document.querySelectorAll('#portee [data-portee]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.portee === (p.portee || 'tous'))));
     document.querySelectorAll('#choix-phase [data-phase]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.phase === (p.phase || 'p2'))));
     document.querySelectorAll('#rapport').forEach((r) => { r.hidden = !p.adv; });
@@ -782,11 +799,11 @@ dash.calc('marqueurs_vs', {
 
   dash.draw('prochains', (el) => {
     if (B.notOk(el, 'matchs')) return;
-    const up = dash.data('matchs').data.filter((m) => m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)).slice(0, 4);
+    const up = dash.data('matchs').data.filter((m) => m.club === B.club() && m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)).slice(0, 4);
     if (!up.length) { el.replaceChildren(B.el('li', {class: 'bz-empty'}, 'Aucun match à venir.')); return; }
     el.replaceChildren(...up.map((m) => {
       const d = B.parse(m.date);
-      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'match_id=' + m.match_id});
+      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'club=' + m.club + '&match_id=' + m.match_id});
       const cal = B.el('div', {class: 'bz-cal'}); cal.append(B.el('span', {class: 'm'}, ['JANV', 'FÉVR', 'MARS', 'AVR', 'MAI', 'JUIN', 'JUIL', 'AOÛT', 'SEPT', 'OCT', 'NOV', 'DÉC'][d.getUTCMonth()]), B.el('span', {class: 'j'}, String(d.getUTCDate())));
       const info = B.el('div', {class: 'info'});
       info.append(B.el('b', {}, (m.lieu === 'Domicile' ? 'vs ' : '@ ') + m.adversaire), B.el('span', {}, `${B.dLong(m.date)}, ${B.heure(m.heure)} · ${m.arena}`));
@@ -809,8 +826,8 @@ dash.calc('marqueurs_vs', {
       document.createTextNode(' · buts '), B.el('b', {'data-source': 'adv_bilan', 'data-field': 'bp', 'data-where': w}, String(r.bp)),
       document.createTextNode(' pour, '), B.el('b', {'data-source': 'adv_bilan', 'data-field': 'bc', 'data-where': w}, String(r.bc)), document.createTextNode(' contre'));
     const ul = B.el('ul', {class: 'bz-events'});
-    for (const m of dash.data('matchs').data.filter((x) => x.adversaire === adv && x.joue === true)) {
-      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'match_id=' + m.match_id});
+    for (const m of dash.data('matchs').data.filter((x) => x.club === B.club() && x.adversaire === adv && x.joue === true)) {
+      const li = B.el('li', {'data-source': 'matchs', 'data-where': 'club=' + m.club + '&match_id=' + m.match_id});
       li.append(B.el('span', {class: 'bz-res', style: 'background:' + B.resColor[m.resultat]}, m.resultat), B.el('span', {}, `${m.bp}-${m.bc} · ${B.dShort(m.date)} · ${m.competition}`));
       ul.append(li);
     }
@@ -819,10 +836,11 @@ dash.calc('marqueurs_vs', {
   dash.draw('rap_classement', (el) => {
     const adv = dash.params().adv; if (!adv) { el.replaceChildren(); return; }
     if (B.notOk(el, 'classements')) return;
-    const rows = dash.data('classements').data.filter((r) => r.equipe === adv);
+    const mine = new Set(dash.data('classements').data.filter((r) => r.equipe === B.clubName[B.club()]).map((r) => r.phase_id));
+    const rows = dash.data('classements').data.filter((r) => r.equipe === adv && mine.has(r.phase_id));
     if (!rows.length) { el.replaceChildren(B.el('p', {class: 'bz-empty'}, 'Pas au classement de la ligue (équipe de tournoi ou autre section).')); return; }
     el.replaceChildren(...rows.map((r) => {
-      const w = 'comp=' + r.comp + '&equipe=' + B.enc(r.equipe);
+      const w = 'phase_id=' + r.phase_id + '&equipe=' + B.enc(r.equipe);
       const p = B.el('p', {});
       p.append(B.el('b', {}, r.phase + ' : '), document.createTextNode('rang '), B.el('span', {'data-source': 'classements', 'data-field': 'rang', 'data-where': w}, String(r.rang)),
         document.createTextNode(`, ${r.v}-${r.d}-${r.n}, `), B.el('span', {'data-source': 'classements', 'data-field': 'pts', 'data-where': w}, String(r.pts)), document.createTextNode(' pts, '),
@@ -949,13 +967,13 @@ dash.calc('marqueurs_vs', {
 
   dash.draw('det_titre', (el) => {
     const id = String(dash.params().match || ''); const s = dash.data('matchs');
-    const m = s.status === 'ok' ? s.data.find((x) => String(x.match_id) === id) : null;
+    const m = s.status === 'ok' ? s.data.find((x) => x.club === B.club() && String(x.match_id) === id) : null;
     el.textContent = m ? `${B.dLong(m.date)} · ${m.lieu === 'Domicile' ? 'vs' : '@'} ${m.adversaire} · ${B.resLabel[m.resultat]} ${m.bp}-${m.bc}` : '—';
   });
   const events = (name, src, fmt) => dash.draw(name, (el) => {
     const id = String(dash.params().match || ''); if (!id) { el.replaceChildren(); return; }
     if (dash.data(src).status !== 'ok') { el.replaceChildren(); return; }
-    const rows = dash.data(src).data.filter((x) => String(x.match_id) === id).sort((a, b) => a.periode - b.periode || a.temps.localeCompare(b.temps));
+    const rows = dash.data(src).data.filter((x) => x.club === B.club() && String(x.match_id) === id).sort((a, b) => a.periode - b.periode || a.temps.localeCompare(b.temps));
     if (!rows.length) { el.replaceChildren(B.el('li', {class: 'bz-empty'}, 'Aucun.')); return; }
     el.replaceChildren(...rows.map((r) => { const li = B.el('li', {class: r.equipe === 'Blitz' ? 'us' : 'them'}); li.append(B.el('span', {class: 'tm'}, `P${r.periode} ${r.temps}`), B.el('span', {}, fmt(r))); return li; }));
   });
@@ -969,8 +987,8 @@ dash.calc('marqueurs_vs', {
 
   dash.draw('tbl_calendrier', (el) => {
     if (dash.data('matchs').status !== 'ok') { el.replaceChildren(); return; }
-    const up = dash.data('matchs').data.filter((m) => m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure));
-    el.replaceChildren(...up.map((r) => { const tr = B.el('tr', {'data-key': String(r.match_id)}); tr.append(td(B.dLong(r.date), 'l'), td(B.heure(r.heure), 'l'), td(r.adversaire, 'l'), td(r.lieu, 'l'), td(r.arena, 'l')); return tr; }));
+    const up = dash.data('matchs').data.filter((m) => m.club === B.club() && m.joue !== true).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure));
+    el.replaceChildren(...up.map((r) => { const tr = B.el('tr', {'data-key': r.club + ',' + r.match_id}); tr.append(td(B.dLong(r.date), 'l'), td(B.heure(r.heure), 'l'), td(r.adversaire, 'l'), td(r.lieu, 'l'), td(r.arena, 'l')); return tr; }));
   });
 
   dash.draw('graph_periodes', (el) => {
@@ -1046,12 +1064,17 @@ dash.calc('marqueurs_vs', {
     g.append('text').attr('x', (d) => x(d.nombre) + 5).attr('y', (row - 10) / 2 + 4).text((d) => d.nombre).style('fill', 'var(--color-fg)').style('font-size', 'var(--cds-font-size-caption)');
   });
 
-  dash.draw('cl_titre', (el) => { el.textContent = (dash.params().phase || 'p2') === 'p1' ? 'M15 B Saison Vallée – Phase 1' : 'M15 B Vallée – Phase 2, Division 2'; });
+  const phaseRows = () => {
+    const ph = dash.params().phase || 'p2', s = dash.data('classements');
+    if (s.status !== 'ok') return null;
+    const mine = s.data.find((r) => r.comp === ph && r.equipe === B.clubName[B.club()]);
+    return mine ? s.data.filter((r) => r.phase_id === mine.phase_id).sort((a, b) => a.rang - b.rang) : [];
+  };
+  dash.draw('cl_titre', (el) => { const rows = phaseRows(); el.textContent = rows && rows.length ? 'M15 B – ' + rows[0].phase : '—'; });
   dash.draw('tbl_classement', (el) => {
     if (dash.data('classements').status !== 'ok') { el.replaceChildren(); return; }
-    const ph = dash.params().phase || 'p2';
-    el.replaceChildren(...dash.data('classements').data.filter((r) => r.comp === ph).sort((a, b) => a.rang - b.rang).map((r) => {
-      const tr = B.el('tr', {class: /BLITZ 2/.test(r.equipe) ? 'me' : '', 'data-key': encodeURIComponent(r.comp) + ',' + encodeURIComponent(r.equipe)});
+    el.replaceChildren(...(phaseRows() || []).map((r) => {
+      const tr = B.el('tr', {class: r.equipe === B.clubName[B.club()] ? 'me' : '', 'data-key': r.phase_id + ',' + encodeURIComponent(r.equipe)});
       tr.append(td(r.rang), td(r.equipe, 'l'), td(r.pj), td(r.v), td(r.d), td(r.n), B.el('td', {}, ''), td(r.bp), td(r.bc), td(r.diff > 0 ? '+' + r.diff : r.diff), td(r.pun_min), td(r.avantage), td(r.desavantage), td(r.esprit_sportif));
       tr.children[6].append(B.el('b', {}, String(r.pts)));
       return tr;
