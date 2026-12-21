@@ -245,6 +245,15 @@ window.dash = (() => {
 .bz-report{border:2px solid var(--bz-accent)}
 .bz-report p{margin:0 0 8px}
 .bz-report-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:10px}
+.bz-cinq th.g,.bz-cinq td.g{text-align:center;padding:5px 4px}
+.bz-cell{display:inline-grid;place-items:center;width:34px;height:30px;border-radius:5px;font-weight:700;background:color-mix(in srgb,var(--color-border-line) 45%,transparent);color:var(--color-fg-muted)}
+.bz-cell.p1{background:color-mix(in srgb,var(--bz-accent) 30%,transparent);color:var(--color-fg)}
+.bz-cell.p2{background:color-mix(in srgb,var(--bz-accent) 58%,var(--color-panel));color:var(--color-fg)}
+.bz-cell.p3{background:var(--bz-accent);color:var(--color-bg)}
+.bz-cell.abs{background:none;font-weight:400;font-size:11px}
+.bz-trend{font-weight:600}
+.bz-trend.feu{background:var(--bz-accent);color:var(--color-bg);border-radius:5px;padding:4px 9px}
+.bz-trend.up{color:var(--color-ok)}.bz-trend.flat,.bz-trend.na{color:var(--color-fg-muted);font-weight:400}
 /* comparatif */
 .bz-vs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));column-gap:56px}
 .bz-vs-row{display:grid;grid-template-columns:minmax(62px,auto) minmax(0,1fr) minmax(62px,auto);align-items:baseline;gap:2px 10px;padding:12px 0;border-top:1px solid var(--color-border-line)}
@@ -454,6 +463,18 @@ window.dash = (() => {
         <h2>Prochains matchs</h2>
         <ul class="bz-up" data-draw="prochains" data-source="matchs"></ul>
       </div>
+    </div>
+
+    <div class="bz-card" id="cinq-derniers" data-embeddable>
+      <h2>Les 5 derniers matchs, joueur par joueur</h2>
+      <p class="sub">Points inscrits à chaque match, du plus ancien au plus récent (tiret : n'a pas joué). La tendance compare la moyenne de points de ces 5 matchs à celle des matchs d'avant.</p>
+      <div class="bz-tw">
+        <table class="bz-table bz-cinq" data-source="cinq" data-row-key="joueur">
+          <thead><tr><th class="l" data-field="no">#</th><th class="l" data-field="joueur">Joueur</th><th class="g" data-field="g1" data-draw="cinq_h" data-i="1">—</th><th class="g" data-field="g2" data-draw="cinq_h" data-i="2">—</th><th class="g" data-field="g3" data-draw="cinq_h" data-i="3">—</th><th class="g" data-field="g4" data-draw="cinq_h" data-i="4">—</th><th class="g" data-field="g5" data-draw="cinq_h" data-i="5">—</th><th data-field="b5">B</th><th data-field="a5">A</th><th data-field="pts5">PTS</th><th data-field="moy5">PTS/M</th><th data-field="moy_avant">Avant</th><th class="l" data-field="tendance">Tendance</th></tr></thead>
+          <tbody data-draw="tbl_cinq"></tbody>
+        </table>
+      </div>
+      <p class="bz-note">En feu : au moins 0,25 point de plus par match qu'avant, et 0,80 point ou plus par match. En hausse : au moins 0,25 de plus. Plus discret : au moins 0,25 de moins. Sans tendance : moins de 2 matchs joués sur les 5, ou moins de 3 avant. Les buts et les passes ne disent pas tout, surtout pour les défenseurs.</p>
     </div>
 
     <div class="bz-card" id="graph-buts" data-embeddable>
@@ -1421,6 +1442,57 @@ dash.calc('cmp_joueurs', {
       n.append(B.el('small', {}, `${r.b} B, ${r.a} A en ${r.pj} matchs`));
       bar.append(B.el('i', {style: `width:${100 * r.b / max}%;background:${col(c)}`}), B.el('i', {style: `width:${100 * r.a / max}%;background:${col(c)};opacity:.4`}));
       d.append(B.el('span', {class: 'no', style: 'color:' + col(c)}, String(r.no)), n, B.el('b', {'data-source': 'cmp_joueurs', 'data-field': 'pts', 'data-where': 'cle=' + B.enc(r.cle)}, String(r.pts)), bar); return d;
+    }));
+  });
+})();
+</script>
+
+<script>
+// ---------- les 5 derniers matchs ----------
+dash.calc('cinq', {
+  title: 'Joueurs dans les 5 derniers matchs (filtre)', description: "Points par match dans les 5 derniers matchs de l'équipe, comparés aux matchs d'avant.",
+  inputs: ['matchs', 'alignements', 'buts'],
+  fn: (matchs, alignements, buts) => {
+    const p = dash.params().portee || 'tous', c = dash.params().club || 'b2';
+    const ids = matchs.filter((m) => m.club === c && m.joue === true && (p === 'tous' || m.comp === p))
+      .sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)).map((m) => m.match_id);
+    const der = ids.slice(-5), avant = new Set(ids.slice(0, -5)), M = new Map(), r2 = (x) => Math.round(x * 100) / 100;
+    for (const l of alignements) {
+      if (l.club !== c || l.position === 'G') continue;
+      const r = M.get(l.joueur) || {joueur: l.joueur, no: l.no, affilie: l.affilie === true, g1: null, g2: null, g3: null, g4: null, g5: null, pj5: 0, b5: 0, a5: 0, pts5: 0, pj_avant: 0, pts_avant: 0};
+      const i = der.indexOf(l.match_id);
+      if (i >= 0) { r['g' + (i + 1)] = 0; r.pj5 += 1; } else if (avant.has(l.match_id)) r.pj_avant += 1;
+      M.set(l.joueur, r);
+    }
+    for (const b of buts) {
+      if (b.club !== c || b.equipe !== 'Blitz') continue;
+      const i = der.indexOf(b.match_id); if (i < 0 && !avant.has(b.match_id)) continue;
+      for (const k of ['marqueur', 'passe1', 'passe2']) {
+        const r = b[k] && M.get(b[k]); if (!r) continue;
+        if (i < 0) { r.pts_avant += 1; continue; }
+        r['g' + (i + 1)] += 1; r.pts5 += 1; r[k === 'marqueur' ? 'b5' : 'a5'] += 1;
+      }
+    }
+    return [...M.values()].filter((r) => r.pj5).map((r) => {
+      const m5 = r.pts5 / r.pj5, ma = r.pj_avant ? r.pts_avant / r.pj_avant : null, e = m5 - ma;
+      const tendance = r.pj5 < 2 || r.pj_avant < 3 ? 'Sans tendance' : e >= .25 ? (m5 >= .8 ? 'En feu' : 'En hausse') : e <= -.25 ? 'Plus discret' : 'Stable';
+      return {...r, moy5: r2(m5), moy_avant: ma == null ? null : r2(ma), tendance};
+    }).sort((x, y) => y.pts5 - x.pts5 || y.moy5 - x.moy5 || y.b5 - x.b5 || x.joueur.localeCompare(y.joueur));
+  }
+});
+(() => {
+  const B = window.BZ, td = (v, cls) => B.el('td', cls ? {class: cls} : {}, String(v));
+  const der = () => dash.data('parties').status === 'ok' ? dash.data('parties').data.slice(-5) : [];
+  dash.draw('cinq_h', (el) => { const m = der()[+el.dataset.i - 1]; el.textContent = m ? B.dShort(m.date) : '—'; });
+  dash.draw('tbl_cinq', (el) => {
+    if (dash.data('cinq').status !== 'ok') { el.replaceChildren(); return; }
+    const n = der().length, CLS = {'En feu': 'feu', 'En hausse': 'up', 'Stable': 'flat', 'Plus discret': 'down', 'Sans tendance': 'na'};
+    el.replaceChildren(...dash.data('cinq').data.map((r) => {
+      const tr = B.el('tr', {'data-key': encodeURIComponent(r.joueur)}), no = B.el('td', {class: 'l'}), nom = td(r.joueur, 'l'), t = B.el('td', {class: 'l'}), pts = B.el('td', {});
+      no.append(B.el('span', {class: 'bz-no'}, String(r.no))); if (r.affilie) nom.append(B.el('span', {class: 'bz-badge'}, 'JA'));
+      pts.append(B.el('b', {}, String(r.pts5))); t.append(B.el('span', {class: 'bz-trend ' + CLS[r.tendance]}, r.tendance));
+      const g = [1, 2, 3, 4, 5].map((i) => { const c = B.el('td', {class: 'g'}), v = r['g' + i]; if (i <= n) c.append(B.el('span', {class: 'bz-cell ' + (v == null ? 'abs' : v ? 'p' + Math.min(v, 3) : '')}, v == null ? '–' : String(v))); return c; });
+      tr.append(no, nom, ...g, td(r.b5), td(r.a5), pts, td(B.f2(r.moy5)), td(r.moy_avant == null ? '—' : B.f2(r.moy_avant)), t); return tr;
     }));
   });
 })();
